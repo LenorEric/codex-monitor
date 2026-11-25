@@ -36,7 +36,9 @@ button.active,.date-range.active{background:#263650;border-color:#3d5d92;color:#
 .card-title{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.card h2{font-size:14px;margin:0}
 .rate{color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .meta{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-bottom:8px}
-.chart{width:100%;height:280px;display:block}
+.chart{width:100%;height:280px;display:block;touch-action:pan-y pinch-zoom}
+.chart-plot{position:relative}
+.chart-selection{position:absolute;pointer-events:none;background:rgba(79,140,255,.2);border-inline:1px solid var(--blue)}
 #costTimeCard .card-title{flex-wrap:wrap}
 .window-progress{display:grid;grid-template-columns:max-content minmax(120px,1fr) max-content;gap:8px 12px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
 .progress-label{min-width:88px;font-weight:650}.progress-track{height:10px;overflow:hidden;background:var(--panel2);border-radius:999px}
@@ -119,32 +121,32 @@ button.active,.date-range.active{background:#263650;border-color:#3d5d92;color:#
 <section class="card" data-quota-widget>
 <div class="card-title"><h2>5h Usage vs Time</h2></div>
 <div class="meta"><span>Time on X axis</span><span>Usage percentage on Y axis</span></div>
-<canvas class="chart" id="usageTime5h"></canvas>
+<div class="chart-plot"><canvas class="chart" id="usageTime5h"></canvas></div>
 <div class="legend" id="usageTime5hLegend"></div>
 </section>
 <section class="card" data-quota-widget>
 <div class="card-title"><h2>7d Usage vs Time</h2></div>
 <div class="meta"><span>Time on X axis</span><span>Usage percentage on Y axis</span></div>
-<canvas class="chart" id="usageTime7d"></canvas>
+<div class="chart-plot"><canvas class="chart" id="usageTime7d"></canvas></div>
 <div class="legend" id="usageTime7dLegend"></div>
 </section>
 <section class="card" data-quota-widget>
 <div class="card-title"><h2>5h Cost vs Usage</h2><span class="rate" id="rate5h">Cost / 100%: N/A</span></div>
 <div class="meta"><span>Time on X axis</span><span>Cost / 100% on Y axis</span></div>
-<canvas class="chart" id="scatter5h"></canvas>
+<div class="chart-plot"><canvas class="chart" id="scatter5h"></canvas></div>
 <div class="legend" id="scatter5hLegend"></div>
 </section>
 <section class="card" data-quota-widget>
 <div class="card-title"><h2>7d Cost vs Usage</h2><span class="rate" id="rate7d">Cost / 100%: N/A</span></div>
 <div class="meta"><span>Time on X axis</span><span>Cost / 100% on Y axis</span></div>
-<canvas class="chart" id="scatter7d"></canvas>
+<div class="chart-plot"><canvas class="chart" id="scatter7d"></canvas></div>
 <div class="legend" id="scatter7dLegend"></div>
 </section>
 <section class="card wide" id="costTimeCard">
 <div class="card-title"><h2>Cost vs Time</h2><div class="controls"><span class="rate" id="costTimeTotal">Total: —</span>
 <div class="fold-buttons" aria-label="Cost chart display"><button id="costTimeSpending" type="button" class="active" aria-pressed="true">Spending</button><button id="costTimeCumulative" type="button" aria-pressed="false">Cumulative</button></div></div></div>
 <div class="meta"><span>Time on X axis</span><span>USD on left axis · Usage % on right axis</span><span id="costTimeInterval"></span></div>
-<canvas class="chart" id="costTime" role="img" aria-label="Estimated cost over time"></canvas>
+<div class="chart-plot"><canvas class="chart" id="costTime" role="img" aria-label="Estimated cost over time"></canvas></div>
 <div class="legend" id="costTimeLegend"></div>
 </section>
 </main>
@@ -177,6 +179,8 @@ const DASHBOARD_SELECTIONS_STORAGE_KEY="codexUsageDashboardSelections";
 const DASHBOARD_SESSION_SELECTIONS_STORAGE_KEY="codexUsageDashboardSessionSelections";
 const DASHBOARD_SELECTIONS_MAX_IDLE_MS=60_000, DASHBOARD_SELECTIONS_HEARTBEAT_MS=15_000;
 let selected="Date", previousRange="24h", selectedDate=localDateValue(new Date()), selectedModels=new Set(), selectedAccounts=new Set(), dataView="merged", collapseUsageGaps=true, collapseUsageFlat=true, normalizedUsage=false, payload={quotaPoints:[],tokenSessions:[],costUsage:{fiveHour:[],sevenDay:[]}};
+let customTimeRange=null, chartRangeDrag=null;
+const chartTimeAxes=new WeakMap();
 let fullDayDate=null;
 let currentStatus=null, actionBusy=false, actionSequence=0, refreshErrorShown=false;
 let historyScope=null,historyGeneration=null,drawGeneration=0;
@@ -263,6 +267,9 @@ function fullDayTimeDomain(){
   const {startMs,endMs}=selectedDateBounds();
   return [startMs/1000,endMs/1000];
 }
+function customTimeDomain(){return selected==="Custom"?customTimeRange:null}
+function validTimeDomain(domain){return Array.isArray(domain)&&domain.length===2&&domain.every(Number.isFinite)&&domain[0]<domain[1]}
+function timestampInDomain(timestamp,domain){return Number.isFinite(timestamp)&&timestamp>=domain[0]&&timestamp<=domain[1]}
 function storedSelections(storage,key){try{return JSON.parse(storage.getItem(key)||"null")}catch{return null}}
 function restoreSelections(){
   try{
@@ -275,7 +282,8 @@ function restoreSelections(){
     }
     const transient=sessionSaved&&typeof sessionSaved==="object"?sessionSaved:Number.isFinite(saved?.lastActiveAt)&&Math.abs(Date.now()-saved.lastActiveAt)<=DASHBOARD_SELECTIONS_MAX_IDLE_MS?saved:null;
     if(!transient)return;
-    if(validRanges.has(transient.selected))selected=transient.selected;
+    if(transient.selected==="Custom"&&validTimeDomain(transient.customTimeRange)){selected="Custom";customTimeRange=transient.customTimeRange}
+    else if(validRanges.has(transient.selected))selected=transient.selected;
     if(validRanges.has(transient.previousRange)&&transient.previousRange!=="Date")previousRange=transient.previousRange;
     if(typeof transient.selectedDate==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(transient.selectedDate))selectedDate=transient.selectedDate;
     if(Array.isArray(transient.selectedModels))selectedModels=new Set(transient.selectedModels.filter(model=>typeof model==="string"));
@@ -283,7 +291,7 @@ function restoreSelections(){
   }catch{}
 }
 function saveSelections(){
-  const durable={dataView,collapseUsageGaps,collapseUsageFlat,normalizedUsage}, transient={selected,previousRange,selectedDate,selectedModels:[...selectedModels],selectedAccounts:[...selectedAccounts]};
+  const durable={dataView,collapseUsageGaps,collapseUsageFlat,normalizedUsage}, transient={selected,previousRange,selectedDate,customTimeRange:customTimeDomain(),selectedModels:[...selectedModels],selectedAccounts:[...selectedAccounts]};
   try{if(vscode)vscode.setState({...vscode.getState(),dashboardSelections:durable})}catch{}
   try{localStorage.setItem(DASHBOARD_SELECTIONS_STORAGE_KEY,JSON.stringify(durable))}catch{}
   try{sessionStorage.setItem(DASHBOARD_SESSION_SELECTIONS_STORAGE_KEY,JSON.stringify(transient))}catch{}
@@ -351,6 +359,11 @@ function activateDateInput(){
 }
 function filteredEvents(list){
   if(selected==="All"||!list.length)return list;
+  const custom=customTimeDomain();
+  if(custom){
+    const filtered=list.filter(p=>p.synthetic||timestampInDomain(eventTimestamp(p),custom));
+    return hasRealEvents(filtered)?filtered:[];
+  }
   if(selected==="Date"){
     const bounds=selectedDateBounds();
     if(!bounds){selected=previousRange||"24h";setupControls();return filteredEvents(list)}
@@ -425,6 +438,8 @@ function accountFilteredQuotaPoints(list){
 }
 function filteredTokenSessions(list){
   if(selected==="All"||!list.length)return list;
+  const custom=customTimeDomain();
+  if(custom)return list.filter(session=>timestampInDomain(dateMs(session.updatedAt??session.startedAt)/1000,custom));
   if(selected==="Date"){
     const bounds=selectedDateBounds();
     if(!bounds)return [];
@@ -698,7 +713,7 @@ function showBulkView(){
   next.quotaPoints.sort(compareQuotaPoints);next.costTime.sort((a,b)=>a.timestamp-b.timestamp);
   next.maxima={quotaMax:next.quotaPoints.reduce((max,row)=>Math.max(max,row.timestamp),0),costMax:[...next.costUsage.fiveHour,...next.costUsage.sevenDay].reduce((max,row)=>Math.max(max,row.timestamp),0)};
   const max=next.costTime.at(-1)?.timestamp,min=next.costTime[0]?.timestamp,bounds=selected==="Date"?selectedDateBounds():null;
-  next.costTimeBounds=bounds?[bounds.startMs/1000,bounds.endMs/1000]:max===undefined?null:[selected==="All"?min:max-Object.fromEntries(ranges)[selected],max];
+  next.costTimeBounds=customTimeDomain()??(bounds?[bounds.startMs/1000,bounds.endMs/1000]:max===undefined?null:[selected==="All"?min:max-Object.fromEntries(ranges)[selected],max]);
   const status={...(bulkData.state||{}),accountStatuses:undefined};
   const active=status.accounts?.items?.find(item=>item.id===status.accounts.activeAccountId),state=transportAccounts.get(active?.usageAccountId)?.[dataView];
   if(state&&!active.isApiAccount){
@@ -761,7 +776,7 @@ function extent(values){
   return nums.length?nums.reduce(([low,high],value)=>[Math.min(low,value),Math.max(high,value)],[Infinity,-Infinity]):[0,1];
 }
 function denseMergeMetrics(id,list){
-  const rect=document.getElementById(id).getBoundingClientRect(), [minTime,maxTime]=fullDayTimeDomain()||extent(list.map(eventTimestamp).filter(Number.isFinite));
+  const rect=document.getElementById(id).getBoundingClientRect(), [minTime,maxTime]=customTimeDomain()||fullDayTimeDomain()||extent(list.map(eventTimestamp).filter(Number.isFinite));
   return {plotWidth:Math.max(1,rect.width-CHART_MARGINS.l-CHART_MARGINS.r),minTime,maxTime,minDistance:2*NODE_RADIUS};
 }
 function mergeDenseDeltaEvents(list,metrics){
@@ -786,8 +801,58 @@ function mergeDenseDeltaEvents(list,metrics){
   flush();
   return result;
 }
+function setChartTimeAxis(canvas,width,height,margins,domain,folds=[]){
+  const left=margins.l, right=width-margins.r, top=margins.t, bottom=height-margins.b;
+  if(!validTimeDomain(domain)||left>=right||top>=bottom)return;
+  const {timestampAt}=usageTimeScale(...domain,folds,left,right);
+  const signature=JSON.stringify([left,right,top,bottom,domain,folds.map(({start,end,width})=>[start,end,width])]);
+  chartTimeAxes.set(canvas,{left,right,top,bottom,width,height,domain,timestampAt,signature});
+}
+function chartSelectionX(event,canvas,axis){
+  const rect=canvas.getBoundingClientRect(), x=event.clientX-rect.left, y=event.clientY-rect.top;
+  if(rect.width!==axis.width||rect.height!==axis.height||x<0||x>rect.width||y<0||y>rect.height)return null;
+  return Math.min(axis.right,Math.max(axis.left,x));
+}
+function setupChartRangeSelection(){
+  const overlay=document.createElement("div");
+  overlay.className="chart-selection";overlay.setAttribute("aria-hidden","true");
+  for(const canvas of document.querySelectorAll(".chart")){
+    const activeDrag=event=>chartRangeDrag?.canvas===canvas&&chartRangeDrag.pointerId===event.pointerId?chartRangeDrag:null;
+    const clearDrag=()=>{chartRangeDrag=null;overlay.remove()};
+    canvas.addEventListener("pointerdown",event=>{
+      const axis=chartTimeAxes.get(canvas);
+      if(!axis||chartRangeDrag||!event.isPrimary||event.button!==0)return;
+      const start=chartSelectionX(event,canvas,axis);
+      if(start===null)return;
+      canvas.setPointerCapture(event.pointerId);
+      chartRangeDrag={canvas,axis,start,pointerId:event.pointerId};
+      hideTip();
+    });
+    canvas.addEventListener("pointermove",event=>{
+      const drag=activeDrag(event);
+      if(!drag)return;
+      const {axis,start}=drag, end=chartSelectionX(event,canvas,axis);
+      if(end===null||Math.abs(end-start)<5){overlay.remove();return}
+      Object.assign(overlay.style,{left:`${Math.min(start,end)}px`,width:`${Math.abs(end-start)}px`,top:`${axis.top}px`,height:`${axis.bottom-axis.top}px`});
+      canvas.parentElement.appendChild(overlay);
+    });
+    canvas.addEventListener("pointerup",event=>{
+      const drag=activeDrag(event);
+      if(!drag)return;
+      clearDrag();
+      const {axis,start}=drag, end=chartSelectionX(event,canvas,axis);
+      if(end===null||Math.abs(end-start)<5||chartTimeAxes.get(canvas)?.signature!==axis.signature)return;
+      const bounds=[Math.min(start,end),Math.max(start,end)].map(x=>x===axis.left?axis.domain[0]:x===axis.right?axis.domain[1]:axis.timestampAt(x));
+      if(!validTimeDomain(bounds))return;
+      customTimeRange=bounds;selected="Custom";
+      cancelDateLeaveTracking();syncControls();saveSelections();load(true);
+    });
+    for(const name of ["pointercancel","lostpointercapture"])canvas.addEventListener(name,event=>{if(activeDrag(event))clearDrag()});
+  }
+}
 function chart(id, series, opts={}){
   const c=document.getElementById(id), ctx=c.getContext("2d"), dpr=devicePixelRatio||1, rect=c.getBoundingClientRect();
+  chartTimeAxes.delete(c);
   if(!rect.width||!rect.height){if(chartStates[id]?.frame)cancelAnimationFrame(chartStates[id].frame);delete chartStates[id];return}
   c.width=rect.width*dpr;c.height=rect.height*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);
   const w=rect.width,h=rect.height,m=CHART_MARGINS;
@@ -882,7 +947,8 @@ function chart(id, series, opts={}){
   };
   const hit=[], finish=()=>{
     chartStates[id]={series:currentSeries.map(s=>({points:s.points.map(p=>({...p,x:p.tx,y:p.ty,r:NODE_RADIUS}))})),lineLayer:currentLineLayer,renderSignature,frame:null};
-    c.onmousemove=event=>showTip(event,hit);c.onmouseleave=hideTip;
+    setChartTimeAxis(c,w,h,m,[x0,x1]);
+    c.onmousemove=event=>{if(!chartRangeDrag)showTip(event,hit)};c.onmouseleave=hideTip;
   };
   if(!opts.animate||!previousLineLayer||previous.renderSignature===renderSignature){drawFrame(1,hit);finish();return}
   const started=performance.now(), duration=820;
@@ -929,15 +995,17 @@ function updateRate(id,list){
   document.getElementById(id).textContent=`Cost / 100%: ${percent>0?usd(cost/percent*100):"N/A"}`;
 }
 function drawDeltaChart(id,name,color,list,animate=false){
-  const fullDay=fullDayTimeDomain();
+  const fixedDomain=customTimeDomain()||fullDayTimeDomain();
   const metrics=denseMergeMetrics(id,list), accounts=[...new Set(list.map(usageAccountId))], series=accounts.map(accountId=>{
     const merged=mergeDenseDeltaEvents(list.filter(point=>usageAccountId(point)===accountId),metrics);
     return {name:accountDisplayName(accountId,merged[0]?.accountLabel),color:accountCurveColor(accountId),points:merged.map(point=>({x:eventTimestamp(point),y:point.costPer100PercentUsd,ref:point}))};
   }).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:"base"})), points=series.flatMap(item=>item.points);
   const legend=document.getElementById(`${id}Legend`);legend.replaceChildren(...series.map(item=>{const entry=document.createElement("span"),dot=document.createElement("span");dot.className="dot";dot.style.background=item.color;entry.append(dot,item.name);return entry}));
-  chart(id,series,{xFmt:value=>new Date(value*1000).toLocaleString(),yFmt:usd,xDomain:[metrics.minTime,metrics.maxTime],yDomain:extent(points.map(p=>p.y)),showEmptyAxis:!!fullDay,minPoints:1,insufficientMessage:"No cost and usage period for the selected scope",animate});
+  chart(id,series,{xFmt:value=>new Date(value*1000).toLocaleString(),yFmt:usd,xDomain:[metrics.minTime,metrics.maxTime],yDomain:extent(points.map(p=>p.y)),showEmptyAxis:!!fixedDomain,minPoints:1,insufficientMessage:"No cost and usage period for the selected scope",animate});
 }
 function quotaTimeDomain(points){
+  const custom=customTimeDomain();
+  if(custom)return custom;
   if(selected==="Date"){
     const bounds=selectedDateBounds();
     return bounds?[bounds.startMs/1000,bounds.endMs/1000]:null;
@@ -1141,6 +1209,7 @@ function renderUsageLegend(id,groups){
 }
 function drawUsageTimeChart(id,label,points,animate=false){
   const c=document.getElementById(id), ctx=c.getContext("2d"), previous=usageTimeChartStates[id];
+  chartTimeAxes.delete(c);
   if(previous?.frame)cancelAnimationFrame(previous.frame);
   const previousSeries=animate?previous?.series||[]:[], previousFolds=animate?previous?.folds||[]:[], previousLabelLayer=previous?.labelLayer;
   const dpr=devicePixelRatio||1, rect=c.getBoundingClientRect(), m=CHART_MARGINS;
@@ -1152,17 +1221,17 @@ function drawUsageTimeChart(id,label,points,animate=false){
   const renderedValueOf=normalizedUsage?point=>plusEquivalentUsage(point,label,valueOf):valueOf;
   renderUsageLegend(id,groups,renderedValueOf);
   const labelLayer=document.createElement("canvas"), labelContext=labelLayer.getContext("2d");labelLayer.width=c.width;labelLayer.height=c.height;labelContext.setTransform(dpr,0,0,dpr,0,0);
-  const fullDay=fullDayTimeDomain();
-  let currentSeries=[], currentFolds=[], mousemove=null, labelSignature="empty";
+  const fullDay=fullDayTimeDomain(), fixedDomain=customTimeDomain()||fullDay;
+  let currentSeries=[], currentFolds=[], mousemove=null, labelSignature="empty", timeDomain=null;
   if(!valid.length){labelContext.fillStyle=css("--muted");labelContext.textAlign="center";labelContext.fillText(points.length?"Not enough data for the selected scope":"No data for this range",w/2,h/2)}
-  if(valid.length||fullDay){
+  if(valid.length||fixedDomain){
     groups.forEach(([,accountPoints])=>accountPoints.sort(compareQuotaPoints));
     ctx.font="11px system-ui";
     const values=valid.map(point=>Math.max(0,normalizedUsage?renderedValueOf(point):Math.min(100,renderedValueOf(point))));
-    const [x0,x1]=fullDay||extent(valid.map(eventTimestamp)), [y0,y1]=extent(values), dateOnly=x1-x0>=7*24*3600, crossesDate=!sameLocalDate(x0,x1);
+    const [x0,x1]=fixedDomain||extent(valid.map(eventTimestamp)), [y0,y1]=extent(values), dateOnly=x1-x0>=7*24*3600, crossesDate=!sameLocalDate(x0,x1);
     const folds=fullDay?[]:usageTimeFolds(groups,label,renderedValueOf,x0,x1,m.l,w-m.r,ctx.measureText("0").width,collapseUsageGaps,collapseUsageFlat);
     const timeScale=usageTimeScale(x0,x1,folds,m.l,w-m.r), X=timeScale.x, Y=y=>y0===y1?(m.t+h-m.b)/2:h-m.b-(y-y0)/(y1-y0)*(h-m.t-m.b);
-    currentFolds=timeScale.folds;
+    timeDomain=[x0,x1];currentFolds=timeScale.folds;
     ctx.strokeStyle=css("--border");ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(m.l,m.t);ctx.lineTo(m.l,h-m.b);ctx.lineTo(w-m.r,h-m.b);ctx.stroke();
     ctx.strokeStyle="rgba(255,255,255,.06)";ctx.font="11px system-ui";labelContext.fillStyle=css("--muted");labelContext.font="11px system-ui";labelContext.textAlign="right";
     const yTicks=axisTicks(ctx,y1,y0,h-m.t-m.b,pct,"y");
@@ -1176,6 +1245,7 @@ function drawUsageTimeChart(id,label,points,animate=false){
     });
     const hit=currentSeries.flatMap(series=>series.points);
     mousemove=event=>{
+      if(chartRangeDrag)return;
       const nearest=hit.reduce((best,item)=>!best||Math.hypot(event.offsetX-item.x,event.offsetY-item.y)<Math.hypot(event.offsetX-best.x,event.offsetY-best.y)?item:best,null);
       if(!nearest||Math.abs(event.offsetX-nearest.x)>24||Math.abs(event.offsetY-nearest.y)>36)return hideTip();
       const point=nearest.point, tip=document.getElementById("tip"), window=point[label]||{};
@@ -1244,7 +1314,12 @@ function drawUsageTimeChart(id,label,points,animate=false){
     liveLabelContext.setTransform(1,0,0,1,0,0);liveLabelContext.clearRect(0,0,liveLabels.width,liveLabels.height);drawLayer(previousLabelLayer,transitioning&&labelsChanged?1-progress:0,liveLabelContext);drawLayer(labelLayer,transitioning&&labelsChanged?progress:1,liveLabelContext);
     ctx.clearRect(0,0,w,h);drawLayer(baseLayer);drawLayer(liveLabels);drawLayer(liveGap);drawLayer(liveGapLabels);drawLayer(liveCurve);state.curveLayer=liveCurve;state.gapLayer=liveGap;state.gapLabelLayer=liveGapLabels;state.labelLayer=liveLabels;state.series=animatedSeries;state.folds=animatedFolds;
   };
-  const finish=()=>{state.renderSignature=renderSignature;state.curveLayer=curveLayer;state.gapLayer=gapLayer;state.gapLabelLayer=gapLabelLayer;state.labelLayer=labelLayer;state.series=currentSeries;state.folds=currentFolds;state.frame=null;ctx.clearRect(0,0,w,h);drawLayer(baseLayer);drawLayer(labelLayer);drawLayer(gapLayer);drawLayer(gapLabelLayer);drawLayer(curveLayer);c.onmousemove=mousemove;c.onmouseleave=mousemove?hideTip:null};
+  const finish=()=>{
+    state.renderSignature=renderSignature;state.curveLayer=curveLayer;state.gapLayer=gapLayer;state.gapLabelLayer=gapLabelLayer;state.labelLayer=labelLayer;state.series=currentSeries;state.folds=currentFolds;state.frame=null;
+    ctx.clearRect(0,0,w,h);drawLayer(baseLayer);drawLayer(labelLayer);drawLayer(gapLayer);drawLayer(gapLabelLayer);drawLayer(curveLayer);
+    setChartTimeAxis(c,w,h,m,timeDomain,currentFolds);
+    c.onmousemove=mousemove;c.onmouseleave=mousemove?hideTip:null;
+  };
   usageTimeChartStates[id]=state;
   if(!animate||!previousLabelLayer||previous.renderSignature===renderSignature||matchMedia("(prefers-reduced-motion: reduce)").matches){finish();return}
   hideTip();c.onmousemove=null;c.onmouseleave=hideTip;
@@ -1259,12 +1334,12 @@ function costTimeAmount(row){
   return values.length?values.reduce((sum,[,amount])=>sum+Math.round((Number(amount)||0)*1e8),0)/1e8:null;
 }
 function costTimeSeries(plotWidth=734,activeSpan=null){
-  const bounds=payload.costTimeBounds?.every(Number.isFinite)?payload.costTimeBounds:quotaTimeDomain(accountFilteredQuotaPoints(payload.quotaPoints||[]));
+  const custom=customTimeDomain(), bounds=custom??(payload.costTimeBounds?.every(Number.isFinite)?payload.costTimeBounds:quotaTimeDomain(accountFilteredQuotaPoints(payload.quotaPoints||[])));
   if(!Array.isArray(bounds)||bounds.length!==2||!bounds.every(Number.isFinite))return {buckets:[],total:0};
   let [start,end]=bounds;
   const dataEnd=fullDayTimeDomain()?Math.min(end,Date.now()/1000):end;
   const rows=(payload.costTime||[]).filter(row=>Number.isFinite(row.timestamp)&&row.timestamp>=start&&(selected==="Date"?row.timestamp<dataEnd:row.timestamp<=end)&&costTimeAmount(row)!==null);
-  if(rows.length){
+  if(rows.length&&!custom){
     const resolution=payload.costTimeResolution||60;
     let first=end,last=start;
     for(const row of rows){first=Math.min(first,row.timestamp);last=Math.max(last,row.timestamp)}
@@ -1273,7 +1348,7 @@ function costTimeSeries(plotWidth=734,activeSpan=null){
   }
   const target=(activeSpan??end-start)/Math.max(1,plotWidth/30);
   const unit=Math.max(payload.costTimeResolution||60,target>=86400?86400:target>=3600?3600:60), seconds=Math.max(1,Math.round(target/unit))*unit;
-  if(rows.length&&end>start){
+  if(rows.length&&end>start&&!custom){
     start=Math.max(bounds[0],Math.floor(start/seconds)*seconds);
     end=Math.min(dataEnd,Math.ceil(end/seconds)*seconds);
   }
@@ -1386,9 +1461,10 @@ function setupCostTimeControls(){
 function drawCostTimeChart(animate=false){
   if(costTimeFrame!==null)cancelAnimationFrame(costTimeFrame);costTimeFrame=null;
   const canvas=document.getElementById("costTime"), ctx=canvas.getContext("2d"), rect=canvas.getBoundingClientRect(), dpr=devicePixelRatio||1;
+  chartTimeAxes.delete(canvas);
   if(!rect.width||!rect.height){costTimeRenderSignature=null;return;}
   canvas.width=rect.width*dpr;canvas.height=rect.height*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
-  const fullDay=fullDayTimeDomain(), now=fullDay?Date.now()/1000:null;
+  const fullDay=fullDayTimeDomain(), fixedDomain=customTimeDomain()||fullDay, now=fullDay?Date.now()/1000:null;
   let series=costTimeSeries(Math.max(1,rect.width-CHART_MARGINS.l-CHART_MARGINS.r));
   const usage=fullDay?costTimeUsageSeries(fullDay[0],now,false):costTimeUsageSeries(series.start,series.end);
   const visibleUsage=usage.filter(item=>item.points.some(point=>Number.isFinite(item.valueOf(point))));
@@ -1400,7 +1476,7 @@ function drawCostTimeChart(animate=false){
   canvas.onmousemove=null;canvas.onmouseleave=hideTip;hideTip();
   canvas.setAttribute("aria-label",`${legends.map(item=>item.name).join(", ")||"No data"} over time. Total ${costUsd(series.total)}.`);
   document.getElementById("costTimeTotal").textContent=`Total: ${costUsd(series.total)}`;
-  if(!fullDay&&!series.buckets.length&&!visibleUsage.length){
+  if(!fixedDomain&&!series.buckets.length&&!visibleUsage.length){
     costTimeRenderSignature=null;
     document.getElementById("costTimeInterval").textContent="";ctx.clearRect(0,0,rect.width,rect.height);ctx.fillStyle=css("--muted");ctx.textAlign="center";
     ctx.fillText("No timestamped cost events for the selected scope",rect.width/2,rect.height/2);return;
@@ -1418,7 +1494,7 @@ function drawCostTimeChart(animate=false){
     series=next;
   }
   if(!fullDay)folds=costTimeFolds(series,usage,m.l,rect.width-m.r,ctx.measureText("0").width);
-  const [first,last]=fullDay||[series.start,series.buckets.at(-1)?.end??series.end];
+  const [first,last]=fixedDomain||[series.start,series.buckets.at(-1)?.end??series.end];
   const timeScale=usageTimeScale(first,last,folds,m.l,rect.width-m.r), X=timeScale.x;
   const maximum=Math.max(...series.buckets.map(bucket=>cumulative?bucket.cumulative:bucket.amount),0), yMax=maximum>0?maximum*1.1:1, Y=value=>m.t+height-value/yMax*height;
   const percentMax=Math.max(100,...visibleUsage.flatMap(item=>item.points.map(item.valueOf).filter(Number.isFinite))), P=value=>m.t+height-value/percentMax*height;
@@ -1457,7 +1533,9 @@ function drawCostTimeChart(animate=false){
   const mode=costTimeMode, generation=drawGeneration;
   const finish=()=>{
     costTimeFrame=null;costTimeRenderSignature=renderSignature;draw(1);
+    setChartTimeAxis(canvas,rect.width,rect.height,m,[first,last],timeScale.folds);
     canvas.onmousemove=event=>{
+      if(chartRangeDrag)return;
       if(event.offsetX<m.l||event.offsetX>rect.width-m.r||event.offsetY<m.t||event.offsetY>rect.height-m.b)return hideTip();
       const time=timeScale.timestampAt(event.offsetX), bucket=series.buckets.find((value,index)=>time>=value.start&&(time<value.end||index===series.buckets.length-1&&time===value.end));
       if(fullDay&&time>now)return hideTip();
@@ -1497,7 +1575,7 @@ function drawAll(animate=false){
     requestAnimationFrame(()=>setTimeout(drawNext,0));
   };requestAnimationFrame(()=>setTimeout(drawNext,0));
 }
-restoreSelections();setupControls();setupDataView();setupAccountControls();setupUsageFoldControls();setupCostTimeControls();load(true);setInterval(updateLastUpdateAge,1000);setInterval(saveSelections,DASHBOARD_SELECTIONS_HEARTBEAT_MS);addEventListener("pagehide",saveSelections);addEventListener("visibilitychange",()=>{if(!document.hidden){updateLastUpdateAge();if(!bulkData)load(true)}});addEventListener("resize",()=>{cancelAnimationFrame(drawAll.resizeFrame);drawAll.resizeFrame=requestAnimationFrame(()=>drawAll())});
+restoreSelections();setupControls();setupDataView();setupAccountControls();setupUsageFoldControls();setupCostTimeControls();setupChartRangeSelection();load(true);setInterval(updateLastUpdateAge,1000);setInterval(saveSelections,DASHBOARD_SELECTIONS_HEARTBEAT_MS);addEventListener("pagehide",saveSelections);addEventListener("visibilitychange",()=>{if(!document.hidden){updateLastUpdateAge();if(!bulkData)load(true)}});addEventListener("resize",()=>{cancelAnimationFrame(drawAll.resizeFrame);drawAll.resizeFrame=requestAnimationFrame(()=>drawAll())});
 </script>
 </body>
 </html>

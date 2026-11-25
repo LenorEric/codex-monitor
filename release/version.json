@@ -1,13 +1,13 @@
 {
-  "version": "1.6.15",
+  "version": "1.6.16",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
       "sha256": "089fe5f8892617473fec571a0ada1740fb3a38b69452ce6f5a7ecbdcf6761fa3"
     },
     "dashboard.html": {
-      "size": 129904,
-      "sha256": "e3ee7587c48587ec2867986ca971605186d89246839e204dce7543cd94d3fd20"
+      "size": 134752,
+      "sha256": "9aa9987e878ada5182aca4f1268f9e45ea5e270e3f02199671ec7f1ae593ac7d"
     },
     "LICENSE": {
       "size": 35147,
@@ -159,7 +159,7 @@
     },
     "version.json": {
       "size": 88,
-      "sha256": "3c2ebd7f25987fb0280a4883c39ee7ac11af8af995d15e742d455775d6cba31e"
+      "sha256": "dfbb493a35b18e726de6061c19e11457f147e39c72b3e7f3679e2cebd1282d8b"
     }
   }
 }

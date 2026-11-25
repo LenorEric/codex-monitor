@@ -55,6 +55,7 @@ RUNTIME_FILES = (
     "monitor_usage_sync.py",
     "requirements.txt",
 )
+RUNTIME_PACKAGE_FILES = (*RUNTIME_FILES, "README.md", "version.json")
 
 
 def next_patch_version(version: str) -> str:
@@ -126,16 +127,15 @@ def rebuild_runtime(version: str) -> None:
     write_text_lf(RUNTIME_DIR / "version.json", json.dumps({"version": version, "dataContractVersion": metadata["dataContractVersion"], "cloudDataContractVersion": metadata["cloudDataContractVersion"]}, indent=2) + "\n")
     write_text_lf(RELEASE_DIR / "README.md", (ROOT / "release-package.md").read_text(encoding="utf-8").replace("{{VERSION}}", version))
     for path in RUNTIME_DIR.iterdir():
-        if path.is_file() and path.name not in {*RUNTIME_FILES, "README.md", "version.json"}:
+        if path.is_file() and path.name not in RUNTIME_PACKAGE_FILES:
             path.unlink()
 
 
 def write_release_version(version: str) -> None:
     files = {}
-    for path in sorted(RUNTIME_DIR.iterdir(), key=lambda item: item.name.casefold()):
-        if path.is_file():
-            data = path.read_bytes()
-            files[path.name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    for name in sorted(RUNTIME_PACKAGE_FILES, key=str.casefold):
+        data = (RUNTIME_DIR / name).read_bytes()
+        files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     write_text_lf(RELEASE_DIR / "version.json", json.dumps({"version": version, "files": files}, indent=2) + "\n")
 
 
@@ -159,9 +159,10 @@ def build_release_zip(version: str) -> Path:
     temporary_output.unlink(missing_ok=True)
     try:
         with zipfile.ZipFile(temporary_output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in sorted(RELEASE_DIR.rglob("*")):
-                if path.is_file():
-                    archive.write(path, path.relative_to(RELEASE_DIR))
+            for name in ("README.md", f"codex-usage-monitor-{version}.vsix", "version.json"):
+                archive.write(RELEASE_DIR / name, name)
+            for name in sorted(RUNTIME_PACKAGE_FILES):
+                archive.write(RUNTIME_DIR / name, f"runtime/{name}")
         temporary_output.replace(output)
     finally:
         temporary_output.unlink(missing_ok=True)

@@ -566,6 +566,98 @@ function bulkFixture(){
         'usage:5h':[['q',0,100,10,20,1]],'usage:7d':[['w',0,100,20,1,1]],'chart:5h':[],'chart:7d':[]});
     return {epoch:'e',cursors:{local:0,merged:0,state:0},models:['model-x'],state:{accounts:{activeAccountId:'slot',items:[{id:'slot',usageAccountId:'a',ready:true}],usageGroups:[{id:'a',label:'Nomei'}]}},accounts:[{id:'a',local:view(),merged:view()}]};
 }
+function chartSelectionHarness(){
+    const h=animationHarness(), ids=["usageTime5h","usageTime7d","scatter5h","scatter7d","costTime"];
+    const canvases=ids.map(id=>h.elements.get(id)), get=h.context.document.getElementById;
+    const active=new Map(), preset=get("preset");
+    preset.dataset.range="24h";
+    for(const control of [preset,get("rangeDate")])control.classList.toggle=(name,value)=>active.set(control,value);
+    h.context.document.querySelectorAll=selector=>selector===".chart"?canvases:selector==="[data-range]"?[preset]:[];
+    let overlay=null;
+    for(const canvas of canvases){
+        canvas.getBoundingClientRect=()=>({left:20,top:40,width:800,height:300});
+        canvas.addEventListener=(name,callback)=>{canvas[name]=callback};
+        canvas.setPointerCapture=()=>{};
+        canvas.parentElement={appendChild(node){overlay=node;node.remove=()=>{overlay=null}}};
+    }
+    const createElement=h.context.document.createElement;
+    h.context.document.createElement=tag=>Object.assign(createElement(tag),{remove(){}});
+    h.context.localStorage={getItem:()=>null,setItem(){}};
+    h.context.sessionStorage={getItem:()=>h.saved??null,setItem:(_key,value)=>{h.saved=value}};
+    h.run("setupControls();setupChartRangeSelection()");
+    const pointer=(canvas,name,x,y=100)=>canvas[name]({clientX:x+20,clientY:y+40,isPrimary:true,button:0,pointerId:1});
+    return {...h,ids,canvases,active,preset,pointer,getOverlay:()=>overlay,getSaved:()=>h.saved};
+}
+
+test("each chart selects one absolute range for all charts and summaries",()=>{
+    const h=chartSelectionHarness(), start=new Date(2030,0,1).getTime()/1000, end=new Date(2030,0,2).getTime()/1000, span=end-start;
+    const now=(end-60)*1000;
+    h.context.Date=class extends Date{
+        constructor(...args){super(...(args.length?args:[now]))}
+        static now(){return now}
+    };
+    h.context.setTimeout=callback=>callback();
+    h.context.drawAll=h.drawAll;
+    const fixture=bulkFixture(), view=fixture.accounts[0].merged;
+    const timestamps=[1/8,1/4,1/2,3/4,7/8].map(fraction=>start+fraction*span);
+    view.tokens=timestamps.map((time,index)=>[index,time,[[0,"default",10,0,0,0,100000000]]]);
+    for(const period of ["5h","7d"]){
+        view["usage:"+period]=timestamps.map((time,index)=>[index,time,time,10+index,1,0]);
+        view["chart:"+period]=timestamps.map((time,index)=>[index,time,time,time,1,1,[[0,100000000,1]]]);
+    }
+    h.context.fixture=fixture;
+    const expected=[timestamps[1],timestamps[3]];
+    for(const [index,canvas] of h.canvases.entries()){
+        h.run('selected="Date";selectedDate="2030-01-01";fullDayDate=selectedDate;syncControls();acceptBulk(fixture)');
+        h.finish();
+        assert.equal(h.active.get(h.elements.get("rangeDate")),true);
+        const [left,right]=h.run(`(({left,right})=>[left,right])(chartTimeAxes.get(document.getElementById("${h.ids[index]}")))`);
+        const x=fraction=>left+(right-left)*fraction;
+        h.pointer(canvas,"pointerdown",x(.75));
+        h.pointer(canvas,"pointermove",x(.25));
+        assert.ok(parseFloat(h.getOverlay().style.width)>0);
+        h.pointer(canvas,"pointerup",x(.25));
+        h.finish();
+        assert.equal(h.getOverlay(),null);
+        assert.equal(h.run("selected"),"Custom");
+        assert.equal(h.active.get(h.elements.get("rangeDate")),false);
+        assert.equal(h.active.get(h.preset),false);
+        assert.deepEqual(JSON.parse(h.getSaved()).customTimeRange,expected);
+        for(const id of h.ids)assert.deepEqual(Array.from(h.run(`chartTimeAxes.get(document.getElementById("${id}")).domain`)),expected);
+        assert.equal(h.run("filteredTokenSessions(payload.tokenSessions).length"),3);
+        assert.equal(h.run("filteredEvents(payload.costUsage.fiveHour).length"),3);
+        assert.equal(h.run("quotaPointsInRange(payload.quotaPoints,quotaTimeDomain(payload.quotaPoints)).length"),6);
+        assert.equal(h.run("costTimeSeries().total"),3);
+    }
+    h.run('selected="Date";customTimeRange=null;restoreSelections()');
+    assert.deepEqual(Array.from(h.run("customTimeDomain()")),expected);
+    h.preset.onclick();
+    h.finish();
+    assert.equal(h.run("customTimeDomain()"),null);
+    assert.equal(h.active.get(h.preset),true);
+});
+
+test("chart selection uses the folded scale and rejects invalid gestures",()=>{
+    const h=chartSelectionHarness(), [canvas,other]=h.canvases;
+    h.context.load=()=>{};
+    h.run('setChartTimeAxis(document.getElementById("usageTime5h"),800,300,CHART_MARGINS,[0,1000],[{start:200,end:800,duration:600,width:54}])');
+    for(const [name,x,y] of [["pointerup",102,100],["pointerup",250,301],["pointercancel",250,100],["lostpointercapture",250,100]]){
+        h.pointer(canvas,"pointerdown",100);
+        h.pointer(canvas,"pointermove",250);
+        h.pointer(canvas,name,x,y);
+        assert.equal(h.getOverlay(),null);
+        assert.equal(h.run("selected"),"Date");
+    }
+    h.pointer(canvas,"pointerdown",100,-1);
+    h.pointer(canvas,"pointerup",250);
+    h.pointer(other,"pointerdown",100);
+    h.pointer(other,"pointerup",250);
+    assert.equal(h.run("selected"),"Date");
+    h.pointer(canvas,"pointerdown",0);
+    h.pointer(canvas,"pointerup",415);
+    assert.deepEqual(Array.from(h.run("customTimeDomain()")),[0,500]);
+});
+
 test('filter choices follow the date, rolling range and Local or Merged scope',()=>{
     const h=harness();h.context.drawAll=h.drawAll;
     const start=new Date(2030,0,1).getTime()/1000,end=new Date(2030,0,2).getTime()/1000;
