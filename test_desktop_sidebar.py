@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from monitor_accounts import AccountError, AccountManager, atomic_write_bytes
-from monitor_desktop_sidebar import ASSIGNMENTS, ATOMS, BRIDGE, HOSTS, PROJECT_MAP, PROJECTLESS, SCOPE, _owner, prepare_desktop_sidebar
+from monitor_desktop_sidebar import ASSIGNMENTS, ATOMS, BRIDGE, HOSTS, PROJECT_MAP, PROJECTLESS, SCOPE, DesktopSidebarError, _owner, prepare_desktop_sidebar
 
 
 def openai_auth(name):
@@ -46,6 +46,7 @@ class DesktopSidebarTests(unittest.TestCase):
             self.manager.manifest["accounts"].append(self.manager._new_record(slot, slot, True, data))
         self.manager._save_manifest()
         self.desktop = self.enterContext(patch("monitor_desktop_sidebar._desktop_running", return_value=False))
+        self.stop_processes = self.enterContext(patch("monitor_accounts.stop_windows_codex_processes"))
         with closing(sqlite3.connect(self.db)) as database, database:
             database.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, metadata TEXT)")
             database.executemany("INSERT INTO projects VALUES (?, ?)", [("server-shared", "{}"), ("server-cloud", '{"codex.chatGptBacking":"fixture"}')])
@@ -148,6 +149,34 @@ class DesktopSidebarTests(unittest.TestCase):
             self.manager.switch("api")
         self.assertEqual(self.state.read_bytes(), b"{")
         self.assertEqual(json.loads(self.auth.read_bytes()), self.a)
+
+    def test_switch_stops_processes_before_writing_auth_or_sidebar(self):
+        self.save(self.initial_state())
+        original = self.state.read_bytes()
+
+        def check_before_switch():
+            self.assertEqual(json.loads(self.auth.read_bytes()), self.a)
+            self.assertEqual(self.state.read_bytes(), original)
+
+        self.stop_processes.side_effect = check_before_switch
+        self.manager.switch("ppl-pro")
+        self.stop_processes.assert_not_called()
+        self.manager.switch("api")
+        self.stop_processes.assert_called_once_with()
+        self.assertEqual(json.loads(self.auth.read_bytes()), self.api)
+        self.assertIn("parked", self.load()[BRIDGE])
+
+    def test_failed_process_shutdown_blocks_switch_before_reconciliation(self):
+        self.auth.write_bytes(b"incomplete auth")
+        self.save(self.initial_state())
+        original = self.state.read_bytes()
+        self.stop_processes.side_effect = DesktopSidebarError("Could not stop processes")
+
+        with self.assertRaisesRegex(AccountError, "Could not stop processes"):
+            self.manager.switch("api")
+        self.assertEqual(self.auth.read_bytes(), b"incomplete auth")
+        self.assertEqual(self.state.read_bytes(), original)
+        self.assertEqual(self.manager.active_account()["id"], "ppl-pro")
 
     def test_failed_credential_write_rolls_back_only_the_staged_sidebar(self):
         self.save(self.initial_state())

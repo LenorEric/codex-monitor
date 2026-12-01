@@ -138,7 +138,7 @@ Restart existing Codex terminals after switching accounts because a running proc
 
 ### Switch, rename, and delete
 
-- **Switch** replaces the live Codex `auth.json` and applies the destination's provider configuration. Fully quit the desktop before a switch that carries over local projects and chat grouping, then reopen it. ChatGPT cloud projects and chats stay with their owning account.
+- **Switch** replaces the live Codex `auth.json` and applies the destination's provider configuration. On Windows, the switch terminates `ChatGPT.exe` and `codex.exe` first. On other platforms, fully quit the desktop before a switch that carries over local projects and chat grouping. ChatGPT cloud projects and chats stay with their owning account.
 - **Rename** rewrites the local label across persisted monitor history.
 - **Delete** is local-only and cannot delete the active account or the sole remaining local account.
 - Before an outgoing signed-in account is saved, its live and vaulted `id_token` and `account_id` must match exactly.

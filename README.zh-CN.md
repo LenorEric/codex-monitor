@@ -134,7 +134,7 @@ code --install-extension release/codex-usage-monitor-1.6.14.vsix
 
 ### 切换、重命名与删除
 
-- **Switch** 替换当前 Codex 的 `auth.json` 并应用目标账号的提供商配置。若切换涉及迁移本地项目和会话分组，请先完全退出桌面端，切换后再打开。ChatGPT 云端项目和会话仍归属原账号。
+- **Switch** 替换当前 Codex 的 `auth.json` 并应用目标账号的提供商配置。在 Windows 上，切换前会终止 `ChatGPT.exe` 和 `codex.exe`。在其他平台上，若切换涉及迁移本地项目和会话分组，请先完全退出桌面端。ChatGPT 云端项目和会话仍归属原账号。
 - **Rename** 会同步重写已保存监控历史中的本地标签。
 - **Delete** 仅影响本机，并且不能删除当前账号或唯一剩余的本地账号。
 - 保存已登录的离开账号前，实时与保险库中的 `id_token` 和 `account_id` 必须完全一致。

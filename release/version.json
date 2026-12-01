@@ -1,5 +1,5 @@
 {
-  "version": "1.6.16",
+  "version": "1.6.17",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
@@ -18,8 +18,8 @@
       "sha256": "4994852db37881531197cbd904bdcbd87f9af0b92cb4ef2d731dd1886abd86b5"
     },
     "monitor_accounts.py": {
-      "size": 75984,
-      "sha256": "79b2a4444542623dbc634ed529d3af0a0336c823b3f6facd2473930094814b60"
+      "size": 76165,
+      "sha256": "b2c71f47e794d423f541faa770d07bdeabe0fdb61a4ae5763fdfef9ebba64c81"
     },
     "monitor_auto_update.py": {
       "size": 10476,
@@ -74,8 +74,8 @@
       "sha256": "37f9bb981e882930dfffe49597a21b3164a41a6a5dd59c45347dcf1978fccb28"
     },
     "monitor_desktop_sidebar.py": {
-      "size": 17549,
-      "sha256": "2f344ca69dd0e1ba7b04251ecc875c0f48cc06fa4cafe1d5674a216b3b7e9ac4"
+      "size": 18507,
+      "sha256": "28c2903cb37e7fd6a4248c1d40180306563871040e8c9c1d0947a9980a8ad6a2"
     },
     "monitor_device_auth.py": {
       "size": 11545,
@@ -159,7 +159,7 @@
     },
     "version.json": {
       "size": 88,
-      "sha256": "dfbb493a35b18e726de6061c19e11457f147e39c72b3e7f3679e2cebd1282d8b"
+      "sha256": "c2ac6a8723da25fad6a63fc354d80b65d5f4308b1033505b2a4304f67b281635"
     }
   }
 }

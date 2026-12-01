@@ -19,7 +19,7 @@ import tomlkit
 
 from monitor_common import atomic_write_bytes as _write_atomic_bytes
 from monitor_common import UNKNOWN_EVENT_ACCOUNT_ID, UNKNOWN_EVENT_ACCOUNT_LABEL, codex_switch_home, console_log, auth_account_id, jwt_payload, now_iso as timestamp, parse_timestamp
-from monitor_desktop_sidebar import DesktopSidebarError, prepare_desktop_sidebar
+from monitor_desktop_sidebar import DesktopSidebarError, prepare_desktop_sidebar, stop_windows_codex_processes
 
 
 LATEST_SESSION_PROVIDER_UPDATE_LIMIT = 200
@@ -1029,6 +1029,17 @@ class AccountManager:
                 else:
                     self.reconcile_pending_login()
                 return self.status()
+            data = None
+            if target.get("ready"):
+                credential_path = self._account_path(target["id"])
+                if not credential_path.exists():
+                    raise AccountError("Saved credentials for this account are missing", 409)
+                data = credential_path.read_bytes()
+                incoming = parse_auth_bytes(data)
+            try:
+                stop_windows_codex_processes()
+            except DesktopSidebarError as exc:
+                raise AccountError(str(exc), 409) from exc
             update_session_providers = self._model_provider(self._compose_toml_parts(common_toml, self._header_for(active))) != self._model_provider(merged_toml)
             if active and active.get("ready"):
                 _, external_update = self.reconcile_active_from_live()
@@ -1037,24 +1048,17 @@ class AccountManager:
             old_live = self.auth_path.read_bytes() if self.auth_path.exists() else None
             old_config = self.config_path.read_bytes() if self.config_path.exists() else None
             old_manifest = json.loads(json.dumps(self.manifest))
-            data = None
             sidebar = None
-            if target.get("ready"):
-                credential_path = self._account_path(target["id"])
-                if not credential_path.exists():
-                    raise AccountError("Saved credentials for this account are missing", 409)
-                data = credential_path.read_bytes()
-                incoming = parse_auth_bytes(data)
-                if active and active.get("ready") and old_live is not None:
-                    outgoing = parse_auth_bytes(old_live)
-                    try:
-                        sidebar = prepare_desktop_sidebar(self.auth_path, outgoing, incoming, outgoing_api=is_api_auth(outgoing), incoming_api=is_api_auth(incoming))
-                        if sidebar is not None:
-                            sidebar.apply()
-                    except DesktopSidebarError as exc:
-                        raise AccountError(str(exc), 409) from exc
-                    except OSError as exc:
-                        raise AccountError("Could not write the desktop sidebar before switching accounts.", 500) from exc
+            if data is not None and active and active.get("ready") and old_live is not None:
+                outgoing = parse_auth_bytes(old_live)
+                try:
+                    sidebar = prepare_desktop_sidebar(self.auth_path, outgoing, incoming, outgoing_api=is_api_auth(outgoing), incoming_api=is_api_auth(incoming))
+                    if sidebar is not None:
+                        sidebar.apply()
+                except DesktopSidebarError as exc:
+                    raise AccountError(str(exc), 409) from exc
+                except OSError as exc:
+                    raise AccountError("Could not write the desktop sidebar before switching accounts.", 500) from exc
             old_sessions = {}
             try:
                 self.manifest["activeAccountId"] = target["id"]

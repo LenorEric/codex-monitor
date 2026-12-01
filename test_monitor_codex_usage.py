@@ -96,6 +96,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
         patcher = mock.patch.object(monitor_dashboard, "DASHBOARD_INSTANCE_NAME", "CodexMonitorTest-" + uuid.uuid4().hex)
         patcher.start()
         cls.addClassCleanup(patcher.stop)
+        cls.enterClassContext(mock.patch("monitor_accounts.stop_windows_codex_processes"))
 
     def test_cloud_operations_queue_concurrent_calls_without_rejection(self):
         manager = object.__new__(CloudManager)
@@ -365,7 +366,13 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 os.utime(path, (index + 1, index + 1))
                 paths.append(path)
 
-            manager.switch(api_id)
+            def check_database_before_shutdown():
+                with closing(sqlite3.connect(directory / "state_5.sqlite")) as database:
+                    self.assertEqual(database.execute("SELECT DISTINCT model_provider FROM threads").fetchall(), [("old",)])
+
+            with mock.patch("monitor_accounts.stop_windows_codex_processes", side_effect=check_database_before_shutdown) as stop_processes:
+                manager.switch(api_id)
+            stop_processes.assert_called_once_with()
 
             self.assertEqual(json.loads(paths[0].read_text(encoding="utf-8"))["model_provider"], "old")
             for path in paths[1:]:

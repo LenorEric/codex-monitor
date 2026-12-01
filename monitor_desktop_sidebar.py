@@ -218,6 +218,23 @@ def _restore_parked(state, parked):
     return scope
 
 
+def stop_windows_codex_processes():
+    if os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "$ErrorActionPreference = 'Stop'; "
+             "foreach ($process in (Get-Process -Name ChatGPT,codex -ErrorAction SilentlyContinue)) { "
+             "try { $process.Kill() } catch { if (-not $process.HasExited) { throw } }; "
+             "if (-not $process.WaitForExit(5000)) { throw 'Timed out waiting for process exit' } }; "
+             "if (Get-Process -Name ChatGPT,codex -ErrorAction SilentlyContinue) { throw 'A process is still running' }"],
+            capture_output=True, check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DesktopSidebarError("Could not stop ChatGPT.exe and codex.exe before switching accounts. Close them and retry.") from exc
+
+
 def _desktop_running():
     if os.name == "nt":
         result = subprocess.run(
