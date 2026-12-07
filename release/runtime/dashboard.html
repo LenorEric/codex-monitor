@@ -40,11 +40,19 @@ button.active,.date-range.active{background:#263650;border-color:#3d5d92;color:#
 .chart-plot{position:relative}
 .chart-selection{position:absolute;pointer-events:none;background:rgba(79,140,255,.2);border-inline:1px solid var(--blue)}
 #costTimeCard .card-title{flex-wrap:wrap}
-.window-progress{display:grid;grid-template-columns:max-content minmax(120px,1fr) max-content;gap:8px 12px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
-.progress-label{min-width:88px;font-weight:650}.progress-track{height:10px;overflow:hidden;background:var(--panel2);border-radius:999px}
-.progress-fill{width:0;height:100%;background:var(--blue);border-radius:inherit;transition:width .3s ease}.progress-value{text-align:right}
-.progress-reset{grid-column:2/-1;color:var(--muted);font-size:12px}.usage-fill{background:var(--blue)}
-.window-progress.weekly .time-fill,.window-progress.weekly .usage-fill{background:var(--green)}
+.window-progress{display:grid;grid-template-columns:max-content minmax(56px,1fr) max-content;gap:8px 12px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
+.progress-label{font-weight:650}.progress-track{position:relative;height:10px;overflow:hidden;background:var(--panel2);border-radius:999px}
+.window-progress{--openai-quota:var(--blue);--gemini-quota:#a78bfa}
+.window-progress.weekly{--openai-quota:var(--green)}
+.progress-fill{position:absolute;inset:0 auto 0 0;width:0;background:var(--openai-quota);border-radius:inherit;transition:width .3s ease}
+.progress-fill.gemini-fill{background:var(--gemini-quota)}
+.progress-fill[data-tie="top"]{bottom:50%;border-bottom-right-radius:0}
+.progress-fill[data-tie="bottom"]{top:50%;border-top-right-radius:0}
+.progress-values,.progress-resets{display:grid;gap:4px}.progress-values{text-align:right;font-size:12px}
+.progress-resets{grid-column:2/-1;color:var(--muted);font-size:12px}
+.provider-prefix{color:var(--muted);margin-inline-end:.45em;white-space:nowrap}
+.provider-prefix::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;margin-inline-end:.35em;vertical-align:.12em;background:var(--openai-quota)}
+.provider-prefix.gemini::before{background:var(--gemini-quota)}
 .window-card .window-progress{margin-top:0;padding-top:0;border-top:0}
 .token-metrics{display:grid;grid-template-columns:repeat(6,minmax(110px,1fr));gap:10px}.token-metric{padding:12px;background:var(--panel2);border-radius:7px;min-width:0}.token-metric-label{color:var(--muted);font-size:11px}.token-metric-value{margin-top:3px;font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
 .empty{height:280px;display:flex;align-items:center;justify-content:center;color:var(--muted);border:1px dashed var(--border);border-radius:6px}
@@ -89,23 +97,28 @@ button.active,.date-range.active{background:#263650;border-color:#3d5d92;color:#
 <div class="account-filter"><span class="account-label">Accounts</span><div class="account-buttons" id="eventAccounts"></div></div>
 </div>
 <div class="status" id="status"></div>
-<div class="status" id="geminiQuotaStatus" role="status" hidden></div>
 </header>
 <main class="grid compact-grid">
-<section class="card window-card" data-quota-widget>
+<section class="card window-card" data-quota-widget data-live-quota="5h">
 <div class="card-title"><h2>5h Reset Time vs Usage</h2></div>
 <div class="window-progress">
-<span class="progress-label">5h time</span><div class="progress-track"><div class="progress-fill time-fill" id="time5hFill"></div></div><span class="progress-value" id="time5hValue">N/A</span>
-<span class="progress-reset" id="time5hReset">Reset: N/A</span>
-<span class="progress-label">5h usage</span><div class="progress-track"><div class="progress-fill usage-fill" id="usage5hFill"></div></div><span class="progress-value" id="usage5hValue">N/A</span>
+<span class="progress-label">5h time</span><div class="progress-track" aria-hidden="true"><div class="progress-fill" id="time5hFill"></div><div class="progress-fill gemini-fill" id="time5hGeminiFill"></div></div>
+<div class="progress-values"><div><span class="provider-prefix" id="time5hProvider" hidden>OpenAI</span><span id="time5hValue">N/A</span></div><div id="time5hGeminiRow" hidden><span class="provider-prefix gemini">Gemini</span><span id="time5hGeminiValue">N/A</span></div></div>
+<div class="progress-resets"><div><span class="provider-prefix" id="time5hResetProvider" hidden>OpenAI</span><span id="time5hReset">Reset: N/A</span></div>
+<div id="time5hGeminiResetRow" hidden><span class="provider-prefix gemini">Gemini</span><span id="time5hGeminiReset">Reset: N/A</span></div></div>
+<span class="progress-label">5h usage</span><div class="progress-track" aria-hidden="true"><div class="progress-fill" id="usage5hFill"></div><div class="progress-fill gemini-fill" id="usage5hGeminiFill"></div></div>
+<div class="progress-values"><div><span class="provider-prefix" id="usage5hProvider" hidden>OpenAI</span><span id="usage5hValue">N/A</span></div><div id="usage5hGeminiRow" hidden><span class="provider-prefix gemini">Gemini</span><span id="usage5hGeminiValue">N/A</span></div></div>
 </div>
 </section>
-<section class="card window-card" data-quota-widget>
+<section class="card window-card" data-quota-widget data-live-quota="7d">
 <div class="card-title"><h2>7d Reset Time vs Usage</h2></div>
 <div class="window-progress weekly">
-<span class="progress-label">7d time</span><div class="progress-track"><div class="progress-fill time-fill" id="time7dFill"></div></div><span class="progress-value" id="time7dValue">N/A</span>
-<span class="progress-reset" id="time7dReset">Reset: N/A</span>
-<span class="progress-label">7d usage</span><div class="progress-track"><div class="progress-fill usage-fill" id="usage7dFill"></div></div><span class="progress-value" id="usage7dValue">N/A</span>
+<span class="progress-label">7d time</span><div class="progress-track" aria-hidden="true"><div class="progress-fill" id="time7dFill"></div><div class="progress-fill gemini-fill" id="time7dGeminiFill"></div></div>
+<div class="progress-values"><div><span class="provider-prefix" id="time7dProvider" hidden>OpenAI</span><span id="time7dValue">N/A</span></div><div id="time7dGeminiRow" hidden><span class="provider-prefix gemini">Gemini</span><span id="time7dGeminiValue">N/A</span></div></div>
+<div class="progress-resets"><div><span class="provider-prefix" id="time7dResetProvider" hidden>OpenAI</span><span id="time7dReset">Reset: N/A</span></div>
+<div id="time7dGeminiResetRow" hidden><span class="provider-prefix gemini">Gemini</span><span id="time7dGeminiReset">Reset: N/A</span></div></div>
+<span class="progress-label">7d usage</span><div class="progress-track" aria-hidden="true"><div class="progress-fill" id="usage7dFill"></div><div class="progress-fill gemini-fill" id="usage7dGeminiFill"></div></div>
+<div class="progress-values"><div><span class="provider-prefix" id="usage7dProvider" hidden>OpenAI</span><span id="usage7dValue">N/A</span></div><div id="usage7dGeminiRow" hidden><span class="provider-prefix gemini">Gemini</span><span id="usage7dGeminiValue">N/A</span></div></div>
 </div>
 </section>
 <section class="card wide">
@@ -191,7 +204,7 @@ let costTimeMode="spending", costTimeFrame=null, costTimeRenderSignature=null;
 let bulkData=null,bulkRequest=null,liveSocket=null,liveRetry=null,liveDelay=1000;
 const transportAccounts=new Map();
 const dateMs=value=>typeof value==="number"?value*1000:Date.parse(value||"");
-let lastAccountError="", lastAccountMessage="", awaitingLoginMessageShown=false, visibleTokenSessions=[], lastUpdateTimestamp=null;
+let lastAccountError="", lastAccountMessage="", awaitingLoginMessageShown=false, visibleTokenSessions=[], lastUpdateTimestamp=null, lastGeminiUpdateTimestamp=null;
 let dateLeaveIntent=null, dateLeaveFrame=null;
 const DATE_LEAVE_DELAY_MS=140, DATE_LEAVE_DISTANCE=50, DATE_PICKER_VIRTUAL_WIDTH=280, DATE_PICKER_VIRTUAL_HEIGHT=360, DATE_PICKER_VIRTUAL_PADDING=8;
 const fmt=n=>n==null?"N/A":new Intl.NumberFormat().format(Math.round(n));
@@ -240,18 +253,46 @@ function eventTimestamp(p){
   const parsed=(typeof p.checkedAt==="number"?p.checkedAt*1000:Date.parse(p.checkedAt||""))/1000;
   return Number.isFinite(parsed)?parsed:null;
 }
-function updateWindowTime(id,display,resetAt,durationSeconds){
-  const resetMs=(resetAt==null?NaN:resetAt*1000), fill=document.getElementById(`${id}Fill`), value=document.getElementById(`${id}Value`), reset=document.getElementById(`${id}Reset`);
-  if(Number.isFinite(resetMs)){const elapsed=Math.max(0,Math.min(100,(1-(resetMs-Date.now())/(durationSeconds*1000))*100));fill.style.width=`${elapsed}%`;value.textContent=`${elapsed.toFixed(1)}%`;reset.textContent=`Reset: ${new Date(resetMs).toLocaleString()} (${remainingTime(resetAt)} remaining)`;return}
-  if(Number.isFinite(display?.timePercent)){const elapsed=Math.max(0,Math.min(100,display.timePercent));fill.style.width=`${elapsed}%`;value.textContent=display.timeText;reset.textContent=`Reset: ${display.resetText}`;return}
-  fill.style.width="0%";value.textContent="N/A";reset.textContent="Reset: N/A";
+function activeGeminiQuota(status){
+  const gemini=status?.antigravity;
+  return gemini?.accounts?.find(account=>account.id===gemini.activeAccountId);
 }
-function updateUsageProgress(id,percent){
-  const fill=document.getElementById(`${id}Fill`), value=document.getElementById(`${id}Value`);
-  if(!Number.isFinite(percent)){fill.style.width="0%";value.textContent="N/A";return}
-  const bounded=Math.max(0,Math.min(100,percent));
-  fill.style.width=`${bounded}%`;value.textContent=`${percent.toFixed(1)}%`;
+function geminiQuotaWindow(account,label){
+  const window=account?.windows?.[label];
+  return Number.isFinite(window?.usedPercent)&&window.usedPercent>=0&&window.usedPercent<=100?window:null;
 }
+function elapsedQuotaTime(resetAt,period,display={}){
+  const reset=eventTimestamp({checkedAt:resetAt});
+  if(reset>0){
+    const elapsed=Math.max(0,Math.min(100,(1-(reset-Date.now()/1000)/period)*100));
+    return {elapsed,resetText:`Reset: ${new Date(reset*1000).toLocaleString()} (${remainingTime(reset)} remaining)`};
+  }
+  return {elapsed:display.timePercent,resetText:display.resetText?`Reset: ${display.resetText}`:"Reset: N/A"};
+}
+function renderQuotaProgress(id,openai,gemini,paired){
+  const fills=[document.getElementById(`${id}Fill`),document.getElementById(`${id}GeminiFill`)];
+  const widths=[openai,gemini].map(value=>Number.isFinite(value)?Math.max(0,Math.min(100,value)):0);
+  const tied=paired&&widths[0]>0&&widths[0]===widths[1];
+  fills.forEach((fill,index)=>{
+    fill.style.width=`${widths[index]}%`;
+    fill.style.zIndex=widths[index]<=widths[1-index]?"2":"1";
+    fill.dataset.tie=tied?(index===0?"top":"bottom"):"";
+  });
+  const format=value=>Number.isFinite(value)?`${value.toFixed(1)}%`:"N/A";
+  document.getElementById(`${id}Value`).textContent=format(openai);
+  document.getElementById(`${id}GeminiValue`).textContent=format(gemini);
+  document.getElementById(`${id}Provider`).hidden=!paired;
+  document.getElementById(`${id}GeminiRow`).hidden=!paired;
+}
+function updateQuotaWindowTime(label,period,openaiReset,openaiDisplay,gemini){
+  const id=`time${label}`, openai=elapsedQuotaTime(openaiReset,period,openaiDisplay), other=elapsedQuotaTime(gemini?.resetAt,period);
+  renderQuotaProgress(id,openai.elapsed,other.elapsed,Boolean(gemini));
+  document.getElementById(`${id}Reset`).textContent=openai.resetText;
+  document.getElementById(`${id}GeminiReset`).textContent=other.resetText;
+  document.getElementById(`${id}ResetProvider`).hidden=!gemini;
+  document.getElementById(`${id}GeminiResetRow`).hidden=!gemini;
+}
+const quotaCardWindows=[["5h","fiveHour",18000],["7d","sevenDay",604800]];
 function hasRealEvents(list){return list.some(p=>!p.synthetic)}
 function selectedDateBounds(){
   const parts=(selectedDate||"").split("-").map(Number);
@@ -571,7 +612,7 @@ function renderAccounts(accounts){
   select.replaceChildren(...(accounts.items||[]).map(account=>{const option=document.createElement("option");option.value=account.id;option.textContent=`${account.displayLabel||account.label}${account.ready?account.pollError?" (poll failed)":"":" (sign in required)"}`;return option}));
   select.value=accounts.activeAccountId||"";
   const active=(accounts.items||[]).find(account=>account.id===accounts.activeAccountId), detail=document.getElementById("accountDetail"), banner=document.getElementById("accountBanner");
-  document.querySelectorAll("[data-quota-widget]").forEach(widget=>widget.hidden=Boolean(active?.isApiAccount));
+  document.querySelectorAll("[data-quota-widget]").forEach(widget=>widget.hidden=Boolean(active?.isApiAccount)&&!geminiQuotaWindow(activeGeminiQuota(currentStatus),widget.dataset.liveQuota));
   detail.textContent="";
   const accountError=accounts.error||"", accountMessage=accounts.message||"", awaitingLogin=Boolean(accounts.awaitingLogin), loginDetail=`${active?.label||"New account"} is waiting for login. Run Codex login in a new or restarted terminal; auth.json will be captured automatically.`;
   if(accountError&&accountError!==lastAccountError)showMessage("Account Action Failed",`The requested account change was not completed: ${accountError}`,messageDetailReport("Account action","Failed",[{name:"Requested account change",status:"failed",detail:accountError}],["The previous account state was preserved when rollback was required."]),"error");
@@ -627,32 +668,35 @@ function applyCurrentStatus(status){
   renderCurrentStatus(status);
 }
 function renderCurrentStatus(status){
-  const gemini=status.antigravity, geminiStatus=document.getElementById("geminiQuotaStatus");
-  if(geminiStatus){
-    const active=gemini?.accounts?.find(account=>account.id===gemini.activeAccountId);
-    geminiStatus.hidden=!(active||gemini?.error||gemini?.refreshStatus);
-    geminiStatus.textContent=active?[accountDisplayName(active.id,active.label), ...["5h","7d"].map(label=>{
-      const window=active.windows?.[label];
-      return window?`${label}: ${pct(window.usedPercent)} used, ${window.resetAt?new Date(window.resetAt*1000).toLocaleString():"reset time unavailable"}`:`${label}: unavailable`;
-    }), active.checkedAt?`Sampled ${new Date(typeof active.checkedAt==="number"?active.checkedAt*1000:active.checkedAt).toLocaleString()}`:null,gemini.refreshStatus].filter(Boolean).join(" · "):[gemini?.error,gemini?.refreshStatus].filter(Boolean).join(" · ");
-  }
-  const latest=pointFromSample(status.lastSample), display=status.display||{}, displayWindows=display.windows||{};
+  const latest=pointFromSample(status.lastSample), display=status.display||{}, displayWindows=display.windows||{}, gemini=activeGeminiQuota(status);
   if(status.accounts){payload.accounts=status.accounts;renderAccounts(payload.accounts)}
-  document.getElementById("top5h").textContent=`5h: ${displayWindows["5h"]?.usageText??pct(latest?.fiveHour?.raw)}`;
-  document.getElementById("top7d").textContent=`7d: ${displayWindows["7d"]?.usageText??pct(latest?.sevenDay?.raw)}`;
-  updateWindowTime("time5h",displayWindows["5h"],latest?.fiveHour?.resetAt,5*3600);
-  updateWindowTime("time7d",displayWindows["7d"],latest?.sevenDay?.resetAt,7*24*3600);
-  updateUsageProgress("usage5h",latest?.fiveHour?.raw);
-  updateUsageProgress("usage7d",latest?.sevenDay?.raw);
+  for(const [label,key,period] of quotaCardWindows){
+    const window=geminiQuotaWindow(gemini,label);
+    document.getElementById(`top${label}`).textContent=`${label}: ${displayWindows[label]?.usageText??pct(latest?.[key]?.raw)}`;
+    updateQuotaWindowTime(label,period,latest?.[key]?.resetAt,displayWindows[label],window);
+    renderQuotaProgress(`usage${label}`,latest?.[key]?.raw,window?.usedPercent,Boolean(window));
+  }
   lastUpdateTimestamp=!payload.accounts?.awaitingLogin&&latest?(display.percentCheckedAt||latest.checkedAt):null;
-  document.getElementById("status").textContent=payload.accounts?.awaitingLogin?"Remote usage polling is paused until Codex login completes.":latest
-    ?`Last update ${secondsAgo(lastUpdateTimestamp)}`
+  lastGeminiUpdateTimestamp=quotaCardWindows.some(([label])=>geminiQuotaWindow(gemini,label))?gemini.checkedAt:null;
+  document.getElementById("status").textContent=lastUpdateTimestamp||lastGeminiUpdateTimestamp?quotaLastUpdateText()
+    :payload.accounts?.awaitingLogin?"Remote usage polling is paused until Codex login completes."
     :payload.accounts?.items?.find(account=>account.id===payload.accounts.activeAccountId)?.isApiAccount?"Tracking API token usage from Codex sessions."
     :payload.accounts?.activeAccountId?"Refreshing account usage…":"No valid delta pairs yet. Keep this page open while polling.";
 }
-function updateLastUpdateAge(){if(lastUpdateTimestamp&&!document.hidden){document.getElementById("status").textContent=`Last update ${secondsAgo(lastUpdateTimestamp)}`;for(const [window,id,period] of [["5h","time5h",18000],["7d","time7d",604800]])updateWindowTime(id,{},currentStatus?.lastSample?.windows?.[window]?.resetAt,period)}}
+function quotaLastUpdateText(){
+  const age=timestamp=>timestamp?secondsAgo(timestamp):"N/A";
+  return `Last update · OpenAI: ${age(lastUpdateTimestamp)} · Gemini: ${age(lastGeminiUpdateTimestamp)}`;
+}
+function updateLastUpdateAge(){
+  if(document.hidden||!(lastUpdateTimestamp||lastGeminiUpdateTimestamp))return;
+  document.getElementById("status").textContent=quotaLastUpdateText();
+  const gemini=activeGeminiQuota(currentStatus);
+  for(const [label,,period] of quotaCardWindows){
+    updateQuotaWindowTime(label,period,currentStatus?.lastSample?.windows?.[label]?.resetAt,currentStatus?.display?.windows?.[label],geminiQuotaWindow(gemini,label));
+  }
+}
 function showRefreshError(error){
-  lastUpdateTimestamp=null;const detail=error.message||String(error);document.getElementById("status").textContent=`Dashboard refresh failed; retrying automatically. ${detail}`;
+  lastUpdateTimestamp=lastGeminiUpdateTimestamp=null;const detail=error.message||String(error);document.getElementById("status").textContent=`Dashboard refresh failed; retrying automatically. ${detail}`;
   if(!refreshErrorShown){showMessage("Dashboard Refresh Failed",`Usage data could not be refreshed; retrying automatically: ${detail}`,messageDetailReport("Dashboard refresh","Failed",[{name:"Status or series request",status:"failed",detail},{name:"Automatic retry",status:"in progress",detail:"The connection will reconnect and resume automatically."}]),"error");refreshErrorShown=true}
 }
 function normalizeModels(rows,column,models){

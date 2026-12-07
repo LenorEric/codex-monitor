@@ -146,7 +146,7 @@ Restart existing Codex terminals after switching accounts because a running proc
 
 ### Refresh after reset
 
-Gemini subscription quotas are available on Windows and Linux with Antigravity CLI 1.5.22 or newer. Sign in to `agy` under the OS user running the monitor. The monitor samples the shared Gemini 5h and weekly windows every 15 minutes, keeps separate history for each detected Google account, and synchronizes quota records through the existing WebDAV usage sync. In **Manage skills & accounts → Gemini quota**, you can refresh readings, rename detected accounts, and optionally start a new window after reset. Starting a window sends a short Gemini request that uses subscription quota.
+Gemini subscription quotas are available on Windows and Linux with Antigravity CLI 1.5.22 or newer. Sign in to `agy` under the OS user running the monitor. The monitor samples the shared Gemini 5h and weekly windows every 15 minutes, keeps separate history for each detected Google account, and synchronizes quota records through the existing WebDAV usage sync. In **Manage skills & accounts → Accounts → Gemini**, you can refresh readings, rename detected accounts, and optionally start a new window after reset. Starting a window sends a short Gemini request that uses subscription quota.
 
 Each normal account has a **Refresh after reset…** editor with independent 5h and 7d automation switches. The 5h automation can be limited to one or more daily time windows by painting the 24-hour bar in ten-minute steps or entering minute-precise start and end times; overlapping entries are merged and cross-midnight entries are split automatically. Leaving the list empty allows refresh all day.
 

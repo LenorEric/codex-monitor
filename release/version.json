@@ -1,21 +1,21 @@
 {
-  "version": "1.6.18",
+  "version": "1.6.19",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
       "sha256": "089fe5f8892617473fec571a0ada1740fb3a38b69452ce6f5a7ecbdcf6761fa3"
     },
     "dashboard.html": {
-      "size": 136259,
-      "sha256": "5407d3c380354de4e276584ab56f5dd8901109cf1caaf82f880999f828fd6528"
+      "size": 139233,
+      "sha256": "5e1bb00ed8b36506eb1d248064ce48edcdb423b018963a121c7b0b00b563ee37"
     },
     "LICENSE": {
       "size": 35147,
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },
     "management.html": {
-      "size": 92055,
-      "sha256": "d182d205a381d3c9e677a7d3a3743b424e60b9716ca018330a717c5d7e9f414d"
+      "size": 95397,
+      "sha256": "6d9ba91685216487b67f92b02acd1160756e9c412d4074b96e21031a9c1ad317"
     },
     "monitor_accounts.py": {
       "size": 76165,
@@ -163,7 +163,7 @@
     },
     "version.json": {
       "size": 88,
-      "sha256": "f363a627d95321f0b05c7b868d938849b236d39edeb2b9fe99c04f28c09949a2"
+      "sha256": "dc27271e3cdcc4f61930a4704a84d7f087a76a3676ba387b5052a670c45f9a64"
     }
   }
 }

@@ -694,6 +694,35 @@ test('bulk decoding preserves both quota windows and numeric times',()=>{
     assert.equal(h.run('payload.quotaPoints[0].fiveHour.multiplier'),20);
     assert.equal(h.run('lastUpdateTimestamp'),100);
 });
+test("quota cards overlay the shorter provider and keep independent reset and update rows", () => {
+    const h = harness();
+    h.run(`const stamp=Date.now()/1000;
+        const status={lastSample:{checkedAt:stamp-30,windows:{"5h":{usedPercent:72,resetAt:stamp+7200},"7d":{usedPercent:24}}},
+            antigravity:{activeAccountId:"g",accounts:[{id:"g",checkedAt:stamp-60,windows:{
+                "5h":{usedPercent:35,resetAt:new Date((stamp+3600)*1000).toISOString()},
+                "7d":{usedPercent:24,resetAt:null}}}]}};
+        applyCurrentStatus(status)`);
+    const get = id => h.elements.get(id);
+    assert.equal(get("usage5hValue").textContent, "72.0%");
+    assert.equal(get("usage5hGeminiValue").textContent, "35.0%");
+    assert.ok(Number(get("usage5hGeminiFill").style.zIndex) > Number(get("usage5hFill").style.zIndex));
+    assert.ok(Number(get("time5hFill").style.zIndex) > Number(get("time5hGeminiFill").style.zIndex));
+    assert.equal(get("usage7dFill").dataset.tie, "top");
+    assert.equal(get("usage7dGeminiFill").dataset.tie, "bottom");
+    assert.notEqual(get("time5hReset").textContent, get("time5hGeminiReset").textContent);
+    assert.equal(get("time7dGeminiReset").textContent, "Reset: N/A");
+    assert.match(get("status").textContent, /Last update · OpenAI: .+ · Gemini: .+/);
+    h.run(`status.antigravity.accounts[0].windows["5h"].usedPercent=90;
+        delete status.antigravity.accounts[0].windows["7d"];applyCurrentStatus(status)`);
+    assert.ok(Number(get("usage5hFill").style.zIndex) > Number(get("usage5hGeminiFill").style.zIndex));
+    assert.equal(get("usage7dGeminiRow").hidden, true);
+    assert.equal(get("usage7dGeminiFill").style.width, "0%");
+    assert.equal(get("time7dGeminiResetRow").hidden, true);
+    h.run("applyCurrentStatus({...status,lastSample:null});updateLastUpdateAge()");
+    assert.match(get("status").textContent, /OpenAI: N\/A · Gemini: .+/);
+    assert.equal(get("usage5hValue").textContent, "N/A");
+    assert.equal(get("usage5hGeminiValue").textContent, "90.0%");
+});
 test('switching range and view does not fetch history',async()=>{
     const h=harness({fetch(){throw new Error('unexpected request')}});h.context.bulkFixture=bulkFixture();h.run('acceptBulk(bulkFixture);dataView="local";selected="All"');await h.run('load(true)');
     assert.equal(h.run('payload.tokenSessions.length'),1);
