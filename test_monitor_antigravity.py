@@ -1,14 +1,17 @@
 import hashlib
 import json
+import re
 import shutil
 import threading
 import time
 import unittest
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
-from monitor_antigravity import ACCOUNT_PREFIX, AntigravityQuota, account_id_from_log, quota_windows
+import monitor_refresh_prompts
+from monitor_antigravity import ACCOUNT_PREFIX, UNSTARTED_RESET_AGE_SECONDS, AntigravityQuota, account_id_from_log, quota_windows, reset_needs_start, wake_window
 from monitor_canonical import CanonicalDataStore
 from monitor_dashboard import ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS, ANTIGRAVITY_POLL_INTERVAL_SECONDS
 from monitor_usage_sync import record_key, validate_sync_operation
@@ -43,7 +46,42 @@ class AntigravityTests(unittest.TestCase):
             {"id": "gemini-weekly", "remaining_fraction": .8, "disabled": True},
             {"id": "3p-weekly", "remaining_fraction": .6},
         ]}]}}})
-        self.assertEqual(windows, {"5h": {"usedPercent": 50, "resetAt": None, "plan": "unknown"}})
+        self.assertEqual(windows, {"5h": {"usedPercent": 50, "resetAt": 0, "plan": "unknown"}})
+
+    def test_refresh_prompt_cycles_cover_all_topics_without_repeating_at_the_boundary(self):
+        with mock.patch.object(monitor_refresh_prompts, "_remaining", []), mock.patch.object(monitor_refresh_prompts, "_previous", None):
+            first = [monitor_refresh_prompts.next_refresh_prompt() for _ in range(100)]
+            second = [monitor_refresh_prompts.next_refresh_prompt() for _ in range(100)]
+        self.assertTrue(all(re.search(r"Do not use tools\.[0-9]{3}$", prompt) for prompt in first + second))
+        first_topics = [prompt[:-3] for prompt in first]
+        second_topics = [prompt[:-3] for prompt in second]
+        self.assertEqual(len(set(first_topics)), 100)
+        self.assertEqual(set(first_topics), set(second_topics))
+        self.assertNotEqual(first_topics[-1], second_topics[0])
+
+    def test_refresh_prompt_preserves_leading_zeroes(self):
+        with mock.patch.object(monitor_refresh_prompts.random, "randrange", return_value=7):
+            self.assertTrue(monitor_refresh_prompts.next_refresh_prompt().endswith("Do not use tools.007"))
+
+    def test_wake_uses_hydrogen_low_and_a_shared_prompt(self):
+        proc = mock.MagicMock()
+        proc.__enter__.return_value = proc
+        proc.poll.side_effect = [None, 0]
+        proc.wait.return_value = 0
+
+        def start(_, **kwargs):
+            kwargs["stdout"].write(b'{"event":"result","result":{"status":"SUCCESS"}}\n')
+            return proc
+
+        prompt = "Explain what a process ID identifies."
+        with mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)), \
+                mock.patch("monitor_antigravity.subprocess.Popen", side_effect=start) as launch, \
+                mock.patch("monitor_antigravity.account_id_from_log", return_value=self.account), \
+                mock.patch("monitor_antigravity.next_refresh_prompt", return_value=prompt):
+            self.assertTrue(wake_window("agy", self.account, lambda: True, threading.Event(), lambda _: None))
+        args = launch.call_args.args[0]
+        self.assertEqual(args[args.index("--model") + 1], "gemini-4-hydrogen-low")
+        self.assertEqual(json.loads(proc.stdin.write.call_args.args[0])["message"]["content"], prompt)
 
     def test_account_attribution_rename_and_unchanged_quota_transport(self):
         now = int(time.time())
@@ -69,20 +107,89 @@ class AntigravityTests(unittest.TestCase):
         self.assertTrue(all(row["accountLabel"] == remote.map_account(row["sync"]["accountId"])[1] for row in merged))
         self.assertFalse(tokens)
 
-    def test_reset_coalesces_and_claim_survives_restart(self):
+    def test_reset_coalesces_and_retry_cooldown_survives_restart(self):
         now = int(time.time())
         expired = now - 90
         old = {label: {"usedPercent": 20, "resetAt": expired, "plan": "unknown"} for label in ("5h", "7d")}
-        ready = {label: value | {"usedPercent": 0, "resetAt": None} for label, value in old.items()}
+        ready = {label: value | {"usedPercent": 0, "resetAt": 0} for label, value in old.items()}
         self.monitor.accept(self.account, old, expired - 1)
         self.monitor.configure(self.account, {"sessionRefresh": {"fiveHour": {"enabled": True, "windowsUtc": []}, "sevenDay": {"enabled": True}}})
         self.monitor.accept(self.account, ready, now)
-        with mock.patch("monitor_antigravity.wake_window", side_effect=lambda _, account, claim, stop: claim()) as wake, \
-                mock.patch("monitor_antigravity.read_quota", return_value=(self.account, ready)):
+        renewed = {label: value | {"resetAt": now + 7200} for label, value in ready.items()}
+        with mock.patch("monitor_antigravity.SESSION_REFRESH_MAX_ATTEMPTS", 2), \
+                mock.patch("monitor_antigravity.time.time", return_value=now) as clock, \
+                mock.patch("monitor_antigravity.wake_window", side_effect=lambda _, account, claim, stop, ignore: claim()) as wake, \
+                mock.patch("monitor_antigravity.read_quota", side_effect=[(self.account, ready), (self.account, ready), (self.account, renewed)]):
             stopped = threading.Event()
             self.monitor.refresh("agy", self.account, ready, stopped)
             restarted = AntigravityQuota(self.store, threading.RLock(), lambda: None)
             restarted.refresh("agy", self.account, ready, stopped)
-        self.assertEqual(wake.call_count, 1)
-        self.assertEqual(restarted.data["profiles"][self.account]["attempted"], {"5h": expired, "7d": expired})
-        self.assertEqual(ANTIGRAVITY_POLL_INTERVAL_SECONDS, 10 * ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
+            self.assertEqual(wake.call_count, 2)
+            self.assertEqual(restarted.data["profiles"][self.account]["refreshAttempts"], {
+                label: {"boundary": expired, "count": 2, "retryAt": now + 3600} for label in ("5h", "7d")})
+            clock.return_value = now + 3600
+            restarted.refresh("agy", self.account, ready, stopped)
+        self.assertEqual(wake.call_count, 3)
+        self.assertEqual(restarted.data["profiles"][self.account]["refreshAttempts"], {})
+        self.assertEqual(ANTIGRAVITY_POLL_INTERVAL_SECONDS, 1350)
+
+    def test_old_reset_timestamp_can_start_a_window_without_prior_observations(self):
+        now = int(time.time())
+        threshold = now - UNSTARTED_RESET_AGE_SECONDS
+        self.assertFalse(reset_needs_start(threshold, now))
+        self.assertFalse(reset_needs_start(None, now))
+        self.assertTrue(reset_needs_start(threshold - 1, now))
+        windows = {"7d": {"usedPercent": 0, "resetAt": threshold - 1, "plan": "unknown"}}
+        self.monitor.accept(self.account, windows, now)
+        self.monitor.configure(self.account, {"sessionRefresh": {"fiveHour": {"enabled": False, "windowsUtc": []}, "sevenDay": {"enabled": True}}})
+        self.assertIsNone(self.monitor.snapshot()["accounts"][0]["windows"]["7d"]["resetAt"])
+        local, _ = self.store.datasets()
+        self.assertIsNone(local[0]["windows"]["7d"]["resetAt"])
+        used = {"7d": windows["7d"] | {"usedPercent": 25}}
+        with mock.patch("monitor_antigravity.time.time", return_value=now), \
+                mock.patch("monitor_antigravity.wake_window", side_effect=lambda _, account, claim, stop, ignore: claim()) as wake, \
+                mock.patch("monitor_antigravity.read_quota", side_effect=[(self.account, windows), (self.account, used)]):
+            for ignored in (None, threshold, now - 60):
+                self.monitor.refresh("agy", self.account, {"7d": windows["7d"] | {"resetAt": ignored}}, threading.Event())
+            self.monitor.refresh("agy", self.account, used, threading.Event())
+            wake.assert_not_called()
+            self.monitor.refresh("agy", self.account, windows, threading.Event())
+        self.assertEqual(wake.call_count, 2)
+        self.assertEqual(self.monitor.refresh_status, "Gemini quota window no longer needs a restart.")
+
+    def test_transcript_updates_refresh_now_and_expiry_preserves_the_next_poll(self):
+        def transcript(app, conversation):
+            path = self.root / ".gemini" / app / "brain" / conversation / ".system_generated" / "logs" / "transcript.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"initial\n")
+            return path
+
+        desktop = transcript("antigravity", "desktop")
+        cli = transcript("antigravity-cli", "cli")
+        internal = transcript("antigravity-cli", "monitor-wake")
+        self.monitor.refresh_conversations.add("monitor-wake")
+        stopping = threading.Event()
+        clock, polls = 0, []
+
+        def wait(seconds):
+            nonlocal clock
+            previous, clock = clock, clock + seconds
+            for when, path in ((20, desktop), (82, cli), (100, internal)):
+                if previous < when <= clock:
+                    path.write_bytes(b"updated transcript\n")
+            if clock > 2062:
+                stopping.set()
+
+        def read(_):
+            polls.append(clock)
+            return self.account, {}
+
+        with mock.patch("monitor_antigravity.Path.home", return_value=self.root), \
+                mock.patch("monitor_antigravity.time.monotonic", side_effect=lambda: clock), \
+                mock.patch("monitor_antigravity.time.time", side_effect=lambda: 100000 + clock), \
+                mock.patch.object(self.monitor.event, "wait", side_effect=wait), \
+                mock.patch("monitor_antigravity.find_agy", return_value="agy"), \
+                mock.patch("monitor_antigravity.read_quota", side_effect=read), \
+                mock.patch.object(self.monitor, "accept"):
+            self.monitor.run(stopping, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
+        self.assertEqual(polls, [0, 20, 82, 172, 262, 352, 442, 532, 622, 712, 2062])

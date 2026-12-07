@@ -1244,6 +1244,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
         refresh.assert_called_once()
         logged.assert_called_once_with(f"Manual refresh needed for 'Account' (5h; next refresh at {monitor_common.format_console_timestamp('2030-01-01T05:00:00Z')}); starting manual refresh procedure.", level="warning")
+        self.assertEqual(state._retrieve_session_refresh_reset_at.call_count, 2)
         self.assertEqual(state.session_refresh_attempts, {key: 1})
         self.assertEqual(state.session_refresh_costs, {key: None})
 
@@ -1386,8 +1387,10 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 refreshed, auth_data, cost = monitor_session_refresh.refresh_session(directory)
         self.assertTrue(refreshed)
         self.assertIsNone(auth_data)
-        self.assertEqual(cost, 0.0332952)
-        self.assertIn("gpt-5.6-sol", run.call_args.args[0])
+        self.assertEqual(cost, 0.0155468)
+        self.assertIn("gpt-6.2-sol", run.call_args.args[0])
+        self.assertIn('model_reasoning_effort="low"', run.call_args.args[0])
+        self.assertTrue(run.call_args.args[0][-1].startswith("Explain "))
         self.assertIn("--json", run.call_args.args[0])
         self.assertEqual(run.call_count, 1)
 

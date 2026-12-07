@@ -309,7 +309,7 @@ class AutoUpdateTests(unittest.TestCase):
             runtime.mkdir(parents=True)
             (runtime / "b.py").write_bytes(b"b")
             (runtime / "A.py").write_bytes(b"a")
-            with mock.patch.object(build_release, "RELEASE_DIR", release), mock.patch.object(build_release, "RUNTIME_DIR", runtime):
+            with mock.patch.multiple(build_release, RELEASE_DIR=release, RUNTIME_DIR=runtime, RUNTIME_PACKAGE_FILES=("b.py", "A.py")):
                 build_release.write_release_version("1.5.0")
             manifest = json.loads((release / "version.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["version"], "1.5.0")
@@ -408,8 +408,8 @@ print("Packaged runtime imports and SQLite migration OK")
         self.assertTrue(all((build_release.ROOT / name).is_file() for name in build_release.RUNTIME_FILES))
         self.assertEqual(build_release.next_patch_version("1.5.5"), "1.5.6")
         ignore = (build_release.ROOT / ".vscodeignore").read_text(encoding="utf-8").splitlines()
-        self.assertIn("release/**", ignore)
-        self.assertIn("release_pack/**", ignore)
+        self.assertIn("**", ignore)
+        self.assertFalse(any(pattern.startswith(("!release/", "!release_pack/")) for pattern in ignore))
 
 
 if __name__ == "__main__":

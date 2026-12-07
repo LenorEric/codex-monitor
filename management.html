@@ -6,13 +6,12 @@
 <title>Codex Switch Management</title>
 <style>
 :root{color-scheme:dark;--bg:#0f1115;--panel:#181b22;--border:#303541;--text:#e8eaf0;--muted:#9ba3b4;--accent:#69a7ff;--bad:#ff8f8f}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,sans-serif}body:has(.control-login-backdrop.open,.message-detail-backdrop.open){overflow:hidden}header{position:sticky;top:0;background:#0f1115ee;border-bottom:1px solid var(--border);padding:16px 22px;display:flex;justify-content:space-between;align-items:center}main{max-width:1100px;margin:auto;padding:22px}.tab-page{display:grid;gap:16px}.tab-page[hidden]{display:none}.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px}h1{font-size:19px;margin:0}h2{font-size:16px;margin:0 0 12px}.muted{color:var(--muted)}button{border:1px solid var(--border);background:#252a34;color:var(--text);border-radius:7px;padding:7px 11px;cursor:pointer}button.primary,.tab-button.active{background:#195ca8;border-color:#2877cf}button.danger{color:#ffb2b2}button:disabled{opacity:.5;cursor:wait}.toolbar,.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.toolbar{margin-bottom:12px}.header-actions{display:flex;gap:8px;align-items:center}
-.account-columns{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:20px}
-.account-column{min-width:0}.account-column+.account-column{border-inline-start:1px solid var(--border);padding-inline-start:20px}
-.account-column h3{font-size:14px;margin:0 0 10px}.account-column .cloud-heading{border-top:1px solid var(--border);padding-top:16px;margin-top:16px}
+.account-group h3{font-size:14px;margin:0 0 10px}
+.account-group+.account-group{border-top:1px solid var(--border);margin-top:16px;padding-top:16px}
 .account-row .grow{min-width:0;overflow-wrap:anywhere}.account-row .pill{display:inline-block;font-size:11px;padding:1px 7px;white-space:nowrap}
 .account-actions{display:flex;gap:8px;flex-wrap:wrap}
 #geminiQuotaStatus{margin:0 0 10px;overflow-wrap:anywhere}#geminiQuotaStatus:empty{display:none}
-@media(max-width:740px){.account-columns{grid-template-columns:minmax(0,1fr);gap:16px}.account-column+.account-column{border-inline-start:0;border-top:1px solid var(--border);padding:16px 0 0}}.row{border-top:1px solid var(--border);padding:10px 0}.row:first-of-type{border-top:0}.grow{flex:1;min-width:180px}.error{color:var(--bad);white-space:pre-wrap}.success{color:#8cdda7}code{overflow-wrap:anywhere}.pill{border:1px solid var(--border);border-radius:999px;padding:3px 8px;color:var(--muted)}.skill-status{flex:none;inline-size:calc(8ch + 18px);text-align:center}input[type=checkbox]{accent-color:var(--accent)}.field{display:grid;gap:6px;max-width:520px;margin-bottom:14px}.field select,.field input{padding:9px;border:1px solid var(--border);border-radius:7px;background:#101319;color:var(--text)}.checks{display:grid;gap:10px;margin:4px 0 14px}.config-actions{display:flex;justify-content:flex-end}
+.row{border-top:1px solid var(--border);padding:10px 0}.row:first-of-type{border-top:0}.grow{flex:1;min-width:180px}.error{color:var(--bad);white-space:pre-wrap}.success{color:#8cdda7}code{overflow-wrap:anywhere}.pill{border:1px solid var(--border);border-radius:999px;padding:3px 8px;color:var(--muted)}.skill-status{flex:none;inline-size:calc(8ch + 18px);text-align:center}input[type=checkbox]{accent-color:var(--accent)}.field{display:grid;gap:6px;max-width:520px;margin-bottom:14px}.field select,.field input{padding:9px;border:1px solid var(--border);border-radius:7px;background:#101319;color:var(--text)}.checks{display:grid;gap:10px;margin:4px 0 14px}.config-actions{display:flex;justify-content:flex-end}
 .control-login-backdrop{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;padding:20px;background:#000c}.control-login-backdrop.open{display:flex}.control-login-dialog{position:relative;width:min(380px,100%);padding:20px;border:1px solid var(--border);background:var(--panel);border-radius:10px;box-shadow:0 24px 70px #000b}.control-login-dialog p{color:var(--muted)}.control-login-dialog input{width:100%;margin:4px 0 12px;padding:9px;border:1px solid var(--border);border-radius:7px;background:#101319;color:var(--text)}.control-login-close{position:absolute;right:8px;top:7px;width:30px;height:30px;padding:0;border:0;background:transparent;color:var(--muted);font-size:21px;line-height:30px}.control-login-close:hover{color:var(--text)}.control-login-actions{display:flex;justify-content:flex-end}.control-login-error{min-height:20px;color:var(--bad)}
 .message-stack{position:fixed;left:16px;bottom:16px;z-index:80;display:flex;flex-direction:column;gap:10px;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);pointer-events:none}.pop-message{position:relative;flex:none;padding:12px 38px 12px 14px;border:1px solid #3c4656;border-left:4px solid var(--accent);background:#1b2029;border-radius:9px;box-shadow:0 12px 34px rgba(0,0,0,.45);cursor:default;pointer-events:auto;animation:message-in .18s ease-out}.pop-message.success{border-left-color:#63cf8b}.pop-message.error{border-left-color:var(--bad)}.pop-message.warning{border-left-color:#f3a43b}.pop-message-title{font-weight:650;margin-bottom:3px}.pop-message-summary{color:var(--muted);overflow-wrap:anywhere}.pop-message-close{position:absolute;right:6px;top:5px;width:27px;height:27px;padding:0;border:0;background:transparent;font-size:18px;color:var(--muted)}.pop-message-close:hover{color:var(--text)}.message-detail-backdrop{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;padding:20px;background:#000a}.message-detail-backdrop.open{display:flex}.message-detail-dialog{width:min(620px,100%);padding:18px;border:1px solid var(--border);background:var(--panel);border-radius:10px;box-shadow:0 24px 70px #0008}.message-detail-dialog h2{margin-bottom:8px}.message-detail-summary{margin-bottom:14px;color:var(--text);font-weight:600;overflow-wrap:anywhere}.message-detail-text{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}.message-detail-actions{display:flex;justify-content:flex-end;margin-top:16px}@keyframes message-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}@media(max-width:600px){header{align-items:flex-start;gap:10px;flex-direction:column}}
 .recovery-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.recovery-warning{color:#ffb2b2}
@@ -57,20 +56,20 @@
 <section class="card"><h2>Managed skills</h2><div id="skills"></div></section>
 <section class="card" aria-labelledby="accountsTitle">
 <h2 id="accountsTitle">Accounts</h2>
-<div class="account-columns">
-<section class="account-column" aria-labelledby="openaiAccountsTitle">
+<section class="account-group" aria-labelledby="openaiAccountsTitle">
 <h3 id="openaiAccountsTitle">OpenAI</h3>
 <div class="toolbar"><button data-action="account-new">Add account</button><button data-common="">Common config.toml body</button><button data-common-header="">OpenAI config.toml header</button><button data-migrate-sessions="">Migrate all session</button></div><div id="accounts"></div>
-<h3 class="cloud-heading">Cloud accounts</h3>
+</section>
+<section class="account-group" aria-labelledby="cloudAccountsTitle">
+<h3 id="cloudAccountsTitle">Cloud accounts</h3>
 <div id="remoteAccounts"></div>
 </section>
-<section class="account-column" aria-labelledby="geminiAccountsTitle">
-<h3 id="geminiAccountsTitle">Gemini</h3>
+<section class="account-group" aria-labelledby="geminiAccountsTitle">
+<h3 id="geminiAccountsTitle">Gemini quota</h3>
 <div class="toolbar"><button id="geminiQuotaRefresh" type="button">Refresh quota</button></div>
 <div id="geminiQuotaStatus" class="muted" role="status"></div>
 <div id="geminiAccounts"></div>
 </section>
-</div>
 </section>
 </div>
 <form class="tab-page" id="configTab" hidden>

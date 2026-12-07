@@ -6,12 +6,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from monitor_refresh_prompts import next_refresh_prompt
 from monitor_tokens import parse_token_usage, pricing_for_model
 
 
 MESSAGE_TIMEOUT_SECONDS = 120
-REFRESH_PROMPT = "Explain how a modern operating system handles virtual memory"
-REFRESH_MODEL = "gpt-5.6-sol"
+REFRESH_MODEL = "gpt-6.2-sol"
 
 
 def api_cost_from_output(output: bytes | str | None) -> float | None:
@@ -67,7 +67,7 @@ def refresh_session(codex_home: Path, auth_data: bytes | None = None) -> tuple[b
         (codex_home / "auth.json").write_bytes(auth_data)
     environment = os.environ | {"CODEX_HOME": str(codex_home)}
     completed = subprocess.run(
-        [codex_exe, "exec", "-c", 'model_reasoning_effort="low"', "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--model", REFRESH_MODEL, "--cd", str(codex_home), "--json", REFRESH_PROMPT],
+        [codex_exe, "exec", "-c", 'model_reasoning_effort="low"', "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--model", REFRESH_MODEL, "--cd", str(codex_home), "--json", next_refresh_prompt()],
         cwd=codex_home,
         env=environment,
         stdin=subprocess.DEVNULL,

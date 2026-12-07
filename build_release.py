@@ -51,6 +51,7 @@ RUNTIME_FILES = (
     "monitor_sources.py",
     "monitor_skills.py",
     "monitor_session_refresh.py",
+    "monitor_refresh_prompts.py",
     "monitor_token_ledger.py",
     "monitor_tokens.py",
     "monitor_usage_sync.py",

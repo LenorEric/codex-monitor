@@ -12,7 +12,8 @@ import time
 from pathlib import Path
 
 from monitor_accounts import AccountError, normalize_session_refresh
-from monitor_common import now_iso, parse_timestamp
+from monitor_common import SESSION_REFRESH_FAILURE_RETRY_SECONDS, SESSION_REFRESH_MAX_ATTEMPTS, now_iso, parse_timestamp
+from monitor_refresh_prompts import next_refresh_prompt
 
 
 ACCOUNT_PREFIX = "v3:antigravity:"
@@ -21,6 +22,9 @@ WINDOW_SECONDS = {"5h": 18000, "7d": 604800}
 AUTHENTICATED = re.compile(rb"\bOAuth: authenticated successfully as ([^\s@,]+@[^\s@,]+)\s*$", re.M)
 TIMEOUT = 35
 RESET_DELAY = 60
+UNSTARTED_RESET_AGE_SECONDS = 365 * 86400
+TRANSCRIPT_SCAN_SECONDS = 2
+ACTIVITY_HOLD_SECONDS = 600
 STATE_KEY = "antigravityQuota"
 
 
@@ -48,11 +52,21 @@ def quota_windows(result):
         for bucket in group.get("buckets") or []:
             label = WINDOW_IDS.get(bucket.get("id"))
             fraction = bucket.get("remaining_fraction")
-            if not label or bucket.get("disabled") or type(fraction) not in {int, float} or not 0 <= fraction <= 1:
+            if not label or bucket.get("disabled"):
                 continue
             reset = parse_timestamp(bucket.get("reset_time"))
-            windows[label] = {"usedPercent": (1 - fraction) * 100, "resetAt": int(reset) if reset and reset > 0 else None, "plan": "unknown"}
+            used = (1 - fraction) * 100 if type(fraction) in {int, float} and 0 <= fraction <= 1 else None
+            if used is not None or reset is not None:
+                windows[label] = {"usedPercent": used, "resetAt": reset, "plan": "unknown"}
     return windows
+
+
+def reset_needs_start(reset_at, now):
+    return reset_at is not None and reset_at < now - UNSTARTED_RESET_AGE_SECONDS
+
+
+def window_needs_refresh(window, now):
+    return window.get("usedPercent") == 0 and reset_needs_start(window.get("resetAt"), now)
 
 
 def find_agy():
@@ -69,6 +83,18 @@ def cli_environment():
     return os.environ | {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
 
 
+def transcript_stamps(gemini_home):
+    stamps = {}
+    for app in ("antigravity", "antigravity-cli"):
+        for path in (gemini_home / app / "brain").glob("*/.system_generated/logs/transcript.jsonl"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            stamps[path] = stat.st_mtime_ns, stat.st_size
+    return stamps
+
+
 def read_quota(executable):
     with tempfile.TemporaryDirectory(prefix="monitor-agy-") as directory:
         log = Path(directory) / "agy.log"
@@ -81,14 +107,14 @@ def read_quota(executable):
         return account_id, quota_windows(json.loads(result.stdout))
 
 
-def wake_window(executable, expected_account, claim, stopping):
+def wake_window(executable, expected_account, claim, stopping, ignore_conversation):
     settings = {"agentMode": "", "toolPermission": "strict", "useG1Credits": False,
                 "permissions": {"deny": [f"{action}(*)" for action in ("read_file", "write_file", "read_url", "execute_url", "download_url", "command", "unsandboxed", "mcp")]}}
     with tempfile.TemporaryDirectory(prefix="monitor-agy-") as directory:
         log = Path(directory) / "agy.log"
         with tempfile.TemporaryFile() as output, subprocess.Popen(
             [executable, "--log-file", str(log), "--input-format", "stream-json", "--output-format", "stream-json",
-             "--model", "gemini-4-hydrogen-medium", "--settings", json.dumps(settings)], cwd=directory, env=cli_environment(),
+             "--model", "gemini-4-hydrogen-low", "--settings", json.dumps(settings)], cwd=directory, env=cli_environment(),
             stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
         ) as proc:
             deadline = time.monotonic() + TIMEOUT
@@ -97,7 +123,7 @@ def wake_window(executable, expected_account, claim, stopping):
                     if identity := account_id_from_log(log):
                         if identity != expected_account or not claim():
                             return False
-                        prompt = {"event": "user", "message": {"content": "Reply with OK only. Do not use any tools."}}
+                        prompt = {"event": "user", "message": {"content": next_refresh_prompt()}}
                         proc.stdin.write(json.dumps(prompt).encode() + b"\n")
                         proc.stdin.close()
                         if proc.wait(timeout=TIMEOUT):
@@ -110,6 +136,16 @@ def wake_window(executable, expected_account, claim, stopping):
             finally:
                 if proc.poll() is None:
                     proc.kill()
+                    proc.wait()
+                output.seek(0)
+                for line in output:
+                    try:
+                        event = json.loads(line)
+                        conversation = event.get("conversation_id") or (event.get("result") or {}).get("conversation_id")
+                    except (ValueError, AttributeError):
+                        continue
+                    if isinstance(conversation, str) and conversation:
+                        ignore_conversation(conversation)
 
 
 class AntigravityQuota:
@@ -120,6 +156,7 @@ class AntigravityQuota:
         self.error = None
         self.refresh_status = None
         self.reset_probes = {}
+        self.refresh_conversations = set()
         with self.store.index.transaction() as db:
             self.data = self.store.index.get(db, STATE_KEY, {"active": None, "profiles": {}})
 
@@ -168,31 +205,50 @@ class AntigravityQuota:
 
     def accept(self, account, windows, now):
         with self.lock:
-            profile = self.data["profiles"].setdefault(account, {"sessionRefresh": normalize_session_refresh(None), "boundaries": {}, "attempted": {}})
+            profile = self.data["profiles"].setdefault(account, {"sessionRefresh": normalize_session_refresh(None), "boundaries": {}})
+            attempts = profile.setdefault("refreshAttempts", {})
             if self.data["active"] != account:
                 self.refresh_status = None
             self.data["active"] = account
+            pending = []
+            visible_windows = {}
             for label, window in windows.items():
                 reset = window["resetAt"]
-                if window["usedPercent"] > 0 and reset is not None and reset > now:
+                if reset_needs_start(reset, now):
+                    if window_needs_refresh(window, now):
+                        pending.append(label)
+                    window = window | {"resetAt": None}
+                elif reset is not None and reset > now:
                     profile["boundaries"][label] = reset
+                if label not in pending and reset is not None and window.get("usedPercent") is not None:
+                    attempts.pop(label, None)
+                visible_windows[label] = window
             checked_at = now_iso()
-            if windows:
+            if visible_windows:
                 from monitor_usage_sync import add_record_provenance
-                sample = {"checkedAt": checked_at, "accountSlotId": account, "accountLabel": self.map_account(account)[1], "windows": windows}
+                sample = {"checkedAt": checked_at, "accountSlotId": account, "accountLabel": self.map_account(account)[1], "windows": visible_windows}
                 self.store.record_quota(add_record_provenance("quota", sample, self.store.machine_id, account))
-            profile.update(checkedAt=checked_at, windows=windows)
+            profile.update(checkedAt=checked_at, windows=visible_windows, pendingResets=pending)
             self.error = None
             self.save()
             self.signal()
 
     def candidates(self, account, now):
         profile = self.data["profiles"].get(account, {})
-        for label, boundary in profile.get("boundaries", {}).items():
+        boundaries = profile.get("boundaries", {})
+        pending = set(profile.get("pendingResets", []))
+        for label in boundaries.keys() | pending:
+            # Keep the retry budget associated with the last observed real window.
+            boundary = boundaries.get(label, 0)
             options = profile["sessionRefresh"].get("fiveHour" if label == "5h" else "sevenDay", {})
-            if not options.get("enabled") or profile["attempted"].get(label) == boundary or now >= boundary + WINDOW_SECONDS[label]:
+            if not options.get("enabled"):
                 continue
-            due = boundary + RESET_DELAY
+            if label not in pending and now >= boundary + WINDOW_SECONDS[label]:
+                continue
+            due = now if label in pending else boundary + RESET_DELAY
+            attempt = profile.get("refreshAttempts", {}).get(label, {})
+            if attempt.get("boundary") == boundary:
+                due = max(due, attempt.get("retryAt", 0))
             ranges = options.get("windowsUtc") or []
             if ranges:
                 midnight = now - now % 86400
@@ -203,39 +259,74 @@ class AntigravityQuota:
             yield label, boundary, due
 
     def refresh(self, executable, account, windows, stopping):
-        with self.lock:
-            now = time.time()
-            due = {label: boundary for label, boundary, scheduled in self.candidates(account, now)
-                   if scheduled <= now and label in windows and windows[label]["usedPercent"] == 0
-                   and (windows[label]["resetAt"] is None or windows[label]["resetAt"] > boundary)}
-        if not due:
-            return
-
-        def claim():
+        while not stopping.is_set():
             with self.lock:
                 now = time.time()
-                valid = {label: boundary for label, boundary, scheduled in self.candidates(account, now) if scheduled <= now and due.get(label) == boundary}
-                if stopping.is_set() or self.data["active"] != account or not valid:
-                    return False
-                self.data["profiles"][account]["attempted"].update(valid)
-                self.refresh_status = "Starting the Gemini quota window…"
-                self.save()
+                due = {label: boundary for label, boundary, scheduled in self.candidates(account, now)
+                       if scheduled <= now and window_needs_refresh(windows.get(label, {}), now)}
+            if not due:
+                return
+
+            claimed = {}
+
+            def claim():
+                with self.lock:
+                    now = time.time()
+                    if stopping.is_set() or self.data["active"] != account:
+                        return False
+                    valid = {label: boundary for label, boundary, scheduled in self.candidates(account, now) if scheduled <= now and due.get(label) == boundary}
+                    if not valid:
+                        return False
+                    attempts = self.data["profiles"][account].setdefault("refreshAttempts", {})
+                    for label, boundary in valid.items():
+                        previous = attempts.get(label, {})
+                        continuing = previous.get("boundary") == boundary and not previous.get("retryAt")
+                        count = (previous["count"] if continuing else 0) + 1
+                        retry_at = now + SESSION_REFRESH_FAILURE_RETRY_SECONDS if count >= SESSION_REFRESH_MAX_ATTEMPTS else 0
+                        attempts[label] = {"boundary": boundary, "count": count, "retryAt": retry_at}
+                        if retry_at:
+                            self.reset_probes.pop((account, label), None)
+                    self.refresh_status = "Starting the Gemini quota window…"
+                    self.save()
+                    claimed.update(valid)
+                    self.signal()
+                    return True
+
+            try:
+                wake_window(executable, account, claim, stopping, self.refresh_conversations.add)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                if not claimed:
+                    raise
+            if not claimed or stopping.is_set():
+                return
+            observed_account, windows = read_quota(executable)
+            checked_at = time.time()
+            self.accept(observed_account, windows, checked_at)
+            if observed_account != account:
+                return
+            with self.lock:
+                still_pending = [label for label in claimed if window_needs_refresh(windows.get(label, {}), checked_at)]
+                unknown = any(windows.get(label, {}).get(key) is None for label in claimed for key in ("usedPercent", "resetAt"))
+                attempts = self.data["profiles"][account]["refreshAttempts"]
+                cooling = [label for label in still_pending if attempts[label]["retryAt"]]
+                if cooling:
+                    for label in cooling:
+                        attempts[label]["retryAt"] = checked_at + SESSION_REFRESH_FAILURE_RETRY_SECONDS
+                    self.save()
+                    self.refresh_status = f"Gemini quota window still needs a restart after {SESSION_REFRESH_MAX_ATTEMPTS} attempts. Retrying after the cooldown."
+                elif still_pending:
+                    self.refresh_status = "Gemini quota window still needs a restart."
+                elif unknown:
+                    self.refresh_status = "Gemini quota window restart could not be confirmed."
+                else:
+                    self.refresh_status = "Gemini quota window no longer needs a restart."
                 self.signal()
-                return True
 
-        completed = wake_window(executable, account, claim, stopping)
-        if stopping.is_set():
-            return
-        observed_account, observed = read_quota(executable)
-        self.accept(observed_account, observed, time.time())
-        confirmed = completed and observed_account == account and all(
-            observed.get(label, {}).get("usedPercent", 0) > 0 and (observed[label]["resetAt"] or 0) > boundary for label, boundary in due.items())
-        with self.lock:
-            if observed_account == account:
-                self.refresh_status = "Gemini quota window restarted." if confirmed else "Gemini quota window restart could not be confirmed."
-            self.signal()
-
-    def run(self, stopping, interval):
+    def run(self, stopping, idle_interval, active_interval):
+        gemini_home = Path.home() / ".gemini"
+        previous_transcripts = transcript_stamps(gemini_home)
+        scan_at = time.monotonic() + TRANSCRIPT_SCAN_SECONDS
+        active_until = 0
         regular_at = 0
         while not stopping.is_set():
             with self.lock:
@@ -247,11 +338,20 @@ class AntigravityQuota:
                            if self.reset_probes.get((active, label)) != boundary]
                 reset_at = min((due for _, _, due in pending), default=float("inf"))
             monotonic = time.monotonic()
-            if not manual and monotonic < regular_at and now < reset_at:
-                self.event.wait(min(regular_at - monotonic, reset_at - now))
+            transcript_changed = False
+            if monotonic >= scan_at:
+                transcripts = transcript_stamps(gemini_home)
+                transcript_changed = any(previous_transcripts.get(path) != stamp and path.parents[2].name not in self.refresh_conversations
+                                         for path, stamp in transcripts.items())
+                previous_transcripts = transcripts
+                scan_at = monotonic + TRANSCRIPT_SCAN_SECONDS
+                if transcript_changed:
+                    active_until = monotonic + ACTIVITY_HOLD_SECONDS
+            if not manual and not transcript_changed and monotonic < regular_at and now < reset_at:
+                self.event.wait(min(regular_at - monotonic, reset_at - now, scan_at - monotonic))
                 continue
-            if monotonic >= regular_at:
-                regular_at = monotonic + interval
+            if transcript_changed or monotonic >= regular_at:
+                regular_at = monotonic + (active_interval if monotonic < active_until else idle_interval)
             # A stale reset triggers one extra query. Regular samples can still confirm it.
             self.reset_probes.update({(active, label): boundary for label, boundary, due in pending if due <= now})
             try:

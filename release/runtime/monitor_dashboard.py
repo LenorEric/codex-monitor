@@ -25,7 +25,10 @@ from monitor_accounts import AccountError, AccountManager, auth_fingerprint, is_
 from monitor_auto_update import AUTO_UPDATE_RESTART, AutoUpdater, installed_version
 from monitor_cloud import CloudError, CloudManager, control_password_is_compromised, control_password_is_configured, control_password_matches, load_server_config
 from monitor_cloud_queue import OperationSkipped
-from monitor_common import DEFAULT_REQUEST_TIMEOUT_SECONDS, UsageError, coerce_float, console_log, empty_cost_totals, format_console_timestamp, is_client_disconnect, now_iso, parse_timestamp, poll_sleep_seconds, retry_operation
+from monitor_common import (
+    DEFAULT_REQUEST_TIMEOUT_SECONDS, SESSION_REFRESH_FAILURE_RETRY_SECONDS, SESSION_REFRESH_MAX_ATTEMPTS, UsageError, coerce_float, console_log, empty_cost_totals, format_console_timestamp,
+    is_client_disconnect, now_iso, parse_timestamp, poll_sleep_seconds, retry_operation,
+)
 from monitor_device_auth import DeviceAuthManager
 from monitor_events import (
     historical_console_events, hydrate_delta_state_from_events,
@@ -46,10 +49,8 @@ MANAGEMENT_HTML_PATH = Path(__file__).with_name("management.html")
 DASHBOARD_PORT = 8765
 DASHBOARD_INSTANCE_NAME = f"CodexUsageMonitorDashboard-{DASHBOARD_PORT}"
 ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS = 90
-ANTIGRAVITY_POLL_INTERVAL_SECONDS = 10 * ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
+ANTIGRAVITY_POLL_INTERVAL_SECONDS = 15 * ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
 INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS = 3 * 60
-SESSION_REFRESH_MAX_ATTEMPTS = 10
-SESSION_REFRESH_FAILURE_RETRY_SECONDS = 60 * 60
 SESSION_REFRESH_RESET_LATENCY_SECONDS = 60
 SESSION_REFRESH_SUCCESS_TOLERANCE_SECONDS = 10
 SESSION_REFRESH_WINDOW_SECONDS = {"5h": 5 * 60 * 60, "7d": 7 * 24 * 60 * 60}
@@ -928,20 +929,24 @@ class UsageDashboardState:
                 if not self._session_refresh_window_allows(credential, label, time.time()):
                     continue
                 try:
-                    refreshed, auth_data, refresh_cost = self._refresh_session_for_account(credential)
+                    try:
+                        refreshed, auth_data, refresh_cost = self._refresh_session_for_account(credential)
+                    except Exception:
+                        refreshed, auth_data, refresh_cost = False, None, None
                     current_cost = self.session_refresh_costs.get(key, 0.0)
                     if refresh_cost is None or current_cost is None:
                         self.session_refresh_costs[key] = None
                     else:
                         self.session_refresh_costs[key] = current_cost + refresh_cost
-                    if not refreshed:
-                        continue
-                    if credential["active"]:
+                    if refreshed and credential["active"]:
                         self.sync_active_account_from_live()
-                    elif auth_data is not None:
+                    elif refreshed and auth_data is not None:
                         self.accounts.commit_polled_credentials(credential["id"], credential["fingerprint"], auth_data)
                     reset_at = self._retrieve_session_refresh_reset_at(credential, label)
-                    if self._session_refresh_succeeded(self.session_refresh_reset_at.get(key), reset_at):
+                    window = ((self.account_statuses.get(credential["id"]) or {}).get("windows", {}).get(label) or {})
+                    used = coerce_float(window.get("usedPercent"))
+                    # Without a successful CLI turn, a short delay can also make an unused rolling reset look fixed.
+                    if self._session_refresh_succeeded(self.session_refresh_reset_at.get(key), reset_at) and (refreshed or (used is not None and used > 0)):
                         console_log(
                             f"Manual refresh succeeded for {credential['label']!r} ({label}) after {self.session_refresh_attempts.get(key, 0) + 1} times; "
                             f"token API-equivalent cost: {session_refresh_cost_text(self.session_refresh_costs.get(key))}."
@@ -1538,7 +1543,7 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
     inactive_account_thread.start()
     session_refresh_thread = threading.Thread(target=managed_worker, args=(state.run_session_refreshing,), daemon=True)
     session_refresh_thread.start()
-    antigravity_thread = threading.Thread(target=managed_worker, args=(lambda: state.antigravity.run(state.stop_event, ANTIGRAVITY_POLL_INTERVAL_SECONDS),), name="antigravity-quota", daemon=True)
+    antigravity_thread = threading.Thread(target=managed_worker, args=(lambda: state.antigravity.run(state.stop_event, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS),), name="antigravity-quota", daemon=True)
     antigravity_thread.start()
     dashboard_cache_thread = threading.Thread(target=state.run_dashboard_cache_maintenance, daemon=True)
     dashboard_cache_thread.start()
