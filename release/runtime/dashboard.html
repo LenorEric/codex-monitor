@@ -89,6 +89,7 @@ button.active,.date-range.active{background:#263650;border-color:#3d5d92;color:#
 <div class="account-filter"><span class="account-label">Accounts</span><div class="account-buttons" id="eventAccounts"></div></div>
 </div>
 <div class="status" id="status"></div>
+<div class="status" id="geminiQuotaStatus" role="status" hidden></div>
 </header>
 <main class="grid compact-grid">
 <section class="card window-card" data-quota-widget>
@@ -406,6 +407,10 @@ function modelFilteredEvents(list){
   });
 }
 function accountDisplayName(accountId,fallback){
+  if(String(accountId).startsWith("v3:antigravity:")){
+    const profile=currentStatus?.antigravity?.accounts?.find(account=>account.id===accountId);
+    return profile?.label? (profile.label.startsWith("Gemini · ")?profile.label:`Gemini · ${profile.label}`) : `Gemini · ${accountId.slice(-8)}`;
+  }
   return ((payload.accounts||{}).usageGroups||[]).find(account=>account.id===accountId)?.label||payload.accountLabels?.[accountId]||((payload.accounts||{}).items||[]).find(account=>account.id===accountId)?.displayLabel||fallback||"Unknown";
 }
 function compareAccountNames(a,b,aFallback,bFallback){
@@ -622,6 +627,15 @@ function applyCurrentStatus(status){
   renderCurrentStatus(status);
 }
 function renderCurrentStatus(status){
+  const gemini=status.antigravity, geminiStatus=document.getElementById("geminiQuotaStatus");
+  if(geminiStatus){
+    const active=gemini?.accounts?.find(account=>account.id===gemini.activeAccountId);
+    geminiStatus.hidden=!(active||gemini?.error||gemini?.refreshStatus);
+    geminiStatus.textContent=active?[accountDisplayName(active.id,active.label), ...["5h","7d"].map(label=>{
+      const window=active.windows?.[label];
+      return window?`${label}: ${pct(window.usedPercent)} used, ${window.resetAt?new Date(window.resetAt*1000).toLocaleString():"reset time unavailable"}`:`${label}: unavailable`;
+    }), active.checkedAt?`Sampled ${new Date(typeof active.checkedAt==="number"?active.checkedAt*1000:active.checkedAt).toLocaleString()}`:null,gemini.refreshStatus].filter(Boolean).join(" · "):[gemini?.error,gemini?.refreshStatus].filter(Boolean).join(" · ");
+  }
   const latest=pointFromSample(status.lastSample), display=status.display||{}, displayWindows=display.windows||{};
   if(status.accounts){payload.accounts=status.accounts;renderAccounts(payload.accounts)}
   document.getElementById("top5h").textContent=`5h: ${displayWindows["5h"]?.usageText??pct(latest?.fiveHour?.raw)}`;
@@ -1556,6 +1570,12 @@ function drawAll(animate=false){
   const fullDay=fullDayTimeDomain(), now=fullDay?Date.now()/1000:Infinity, recorded=rows=>fullDay?rows.filter(row=>eventTimestamp(row)<=now):rows;
   const e=payload.costUsage||{}, fiveInRange=filteredEvents(recorded(e.fiveHour||[])), sevenInRange=filteredEvents(recorded(e.sevenDay||[]));
   const quotaPoints=recorded(payload.quotaPoints||[]), quotaInRange=quotaPointsInRange(quotaPoints,quotaTimeDomain(quotaPoints)), tokenSessions=filteredTokenSessions(payload.tokenSessions||[]);
+  if(quotaPoints.some(point=>usageAccountId(point).startsWith("v3:antigravity:"))){
+    for(const id of ["usageTime5h","usageTime7d"]){
+      const card=document.getElementById(id)?.closest?.("[data-quota-widget]");
+      if(card)card.hidden=false;
+    }
+  }
   const palette=["#4f8cff","#4cc38a","#f3a43b","#ff6b6b","#a78bfa","#22d3ee","#f472b6","#a3e635"], labels=new Map([...quotaPoints,...fiveInRange,...sevenInRange].map(row=>[usageAccountId(row),row.accountLabel]));
   curveColors=new Map([...labels.keys()].sort((a,b)=>compareAccountNames(a,b,labels.get(a),labels.get(b))).map((id,index)=>[id,palette[index%palette.length]]));
   visibleTokenSessions=tokenSessions;

@@ -590,6 +590,7 @@ class FinalDelivery:
             return changed
 
     def _json_chunks(self, db):
+        from monitor_antigravity import ACCOUNT_PREFIX
         """Only final rows are read here. One output row is decoded at a time."""
         models = [row[0] for row in db.execute("SELECT name FROM delivery_models ORDER BY name")]
         model_ids = {model: index for index, model in enumerate(models)}
@@ -601,7 +602,7 @@ class FinalDelivery:
             row.get("usageAccountId") for row in header["state"].get("accounts", {}).get("items", [])}
         first_account = True
         for account, label in db.execute("SELECT account,MIN(label) FROM delivery_accounts GROUP BY account ORDER BY account"):
-            if known and account not in known and account != "unknown" and not db.execute(
+            if known and account not in known and account != "unknown" and not account.startswith(ACCOUNT_PREFIX) and not db.execute(
                     "SELECT 1 FROM delivery_items WHERE view='local' AND account=? AND channel IN ('tokens','usage:5h','usage:7d') LIMIT 1", (account,)).fetchone():
                 continue
             yield (b"" if first_account else b",") + encoded({"id": account, "label": label})[:-1]

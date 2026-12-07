@@ -1,25 +1,29 @@
 {
-  "version": "1.6.17",
+  "version": "1.6.18",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
       "sha256": "089fe5f8892617473fec571a0ada1740fb3a38b69452ce6f5a7ecbdcf6761fa3"
     },
     "dashboard.html": {
-      "size": 134752,
-      "sha256": "9aa9987e878ada5182aca4f1268f9e45ea5e270e3f02199671ec7f1ae593ac7d"
+      "size": 136259,
+      "sha256": "5407d3c380354de4e276584ab56f5dd8901109cf1caaf82f880999f828fd6528"
     },
     "LICENSE": {
       "size": 35147,
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },
     "management.html": {
-      "size": 90117,
-      "sha256": "4994852db37881531197cbd904bdcbd87f9af0b92cb4ef2d731dd1886abd86b5"
+      "size": 92055,
+      "sha256": "d182d205a381d3c9e677a7d3a3743b424e60b9716ca018330a717c5d7e9f414d"
     },
     "monitor_accounts.py": {
       "size": 76165,
       "sha256": "b2c71f47e794d423f541faa770d07bdeabe0fdb61a4ae5763fdfef9ebba64c81"
+    },
+    "monitor_antigravity.py": {
+      "size": 13576,
+      "sha256": "21ebd08a57e8f17e4a6954793b7bd00b8ad03d8338663fd3c334fd60657c1bf7"
     },
     "monitor_auto_update.py": {
       "size": 10476,
@@ -62,12 +66,12 @@
       "sha256": "99e5190ce9b690b5fc8df03ef4bfe47df311db6b603fc227aaab9244bf1fdc8d"
     },
     "monitor_dashboard.py": {
-      "size": 91924,
-      "sha256": "95c886af161997da95cc42e51c6277a0c4b7afbeb46b94b806634fdbbfc53fcd"
+      "size": 93510,
+      "sha256": "aecbede69704340a778bb4099185a3449a7898bc313f0db9dc9f7d6b997a79b5"
     },
     "monitor_delivery.py": {
-      "size": 45185,
-      "sha256": "1648b45d05de04c8d1f5c1ad6bdfc237ab7b0f7d8463390be30b4f8a58651798"
+      "size": 45283,
+      "sha256": "a7a52f5436616d27a8f30c5b9f770e092b80cc05832d9025ce89c936e2348782"
     },
     "monitor_dependencies.py": {
       "size": 1892,
@@ -159,7 +163,7 @@
     },
     "version.json": {
       "size": 88,
-      "sha256": "c2ac6a8723da25fad6a63fc354d80b65d5f4308b1033505b2a4304f67b281635"
+      "sha256": "f363a627d95321f0b05c7b868d938849b236d39edeb2b9fe99c04f28c09949a2"
     }
   }
 }

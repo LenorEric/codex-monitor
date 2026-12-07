@@ -38,6 +38,7 @@ from monitor_history import (
 )
 from monitor_skills import SkillError, SkillManager
 from monitor_session_refresh import refresh_session
+from monitor_antigravity import AntigravityQuota
 from monitor_usage_sync import add_record_provenance
 
 DASHBOARD_HTML_PATH = Path(__file__).with_name("dashboard.html")
@@ -45,6 +46,7 @@ MANAGEMENT_HTML_PATH = Path(__file__).with_name("management.html")
 DASHBOARD_PORT = 8765
 DASHBOARD_INSTANCE_NAME = f"CodexUsageMonitorDashboard-{DASHBOARD_PORT}"
 ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS = 90
+ANTIGRAVITY_POLL_INTERVAL_SECONDS = 10 * ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
 INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS = 3 * 60
 SESSION_REFRESH_MAX_ATTEMPTS = 10
 SESSION_REFRESH_FAILURE_RETRY_SECONDS = 60 * 60
@@ -337,6 +339,8 @@ class UsageDashboardState:
         self.usage_data = CanonicalDataStore(
             getattr(args, "database", None) or default_database_path(data_home), self.cloud.machine_id, self.cloud.usage_account_id, self.lock, self.cloud.local_usage_account,
         )
+        self.antigravity = AntigravityQuota(self.usage_data, self.lock, self._signal_dashboard_cache)
+        self.usage_data.account_mapper = self.map_usage_account
         self.args.raw_quota_log = getattr(args, "raw_quota_log", None) or data_home / "usage_monitor_quota_api_responses.jsonl"
         self.args.save_raw_quota_responses = lambda: self.cloud.config().get("saveRawQuotaResponses", False)
         self.args.raw_quota_response_callback = self._record_raw_quota_response
@@ -537,6 +541,9 @@ class UsageDashboardState:
         return status
 
 
+    def map_usage_account(self, account, slot, label):
+        return self.antigravity.map_account(account) or self.cloud.local_usage_account(account, slot, label)
+
     def status_payload(self) -> dict:
         with self.lock:
             accounts = self._dashboard_accounts_locked()
@@ -552,8 +559,10 @@ class UsageDashboardState:
                 account_statuses[account["id"]] = {"lastSample": dashboard_sample(account_sample), "display": dashboard_display(account_sample)}
             control_password_configured = control_password_is_configured(self.cloud.config()["control"])
             processing = {"ingestion": dict(self.usage_data.index.metrics), "projection": {}}
+            antigravity = self.antigravity.snapshot() if hasattr(self, "antigravity") else {}
             return {
-                "revision": _dashboard_revision({"sample": sample, "accountStatuses": {key: value["lastSample"] for key, value in account_statuses.items()}, "accounts": accounts, "error": self.last_error, "controlPasswordConfigured": control_password_configured, "processing": processing}),
+                "revision": _dashboard_revision({"sample": sample, "accountStatuses": {key: value["lastSample"] for key, value in account_statuses.items()}, "accounts": accounts, "error": self.last_error, "controlPasswordConfigured": control_password_configured, "processing": processing, "antigravity": antigravity}),
+                "antigravity": antigravity,
                 "controlPasswordConfigured": control_password_configured,
                 "lastSample": sample,
                 "display": dashboard_display(last_sample),
@@ -1219,6 +1228,9 @@ def management_payload(state: UsageDashboardState, include_remote: bool = False,
     if include_remote and payload["cloud"]["webdav"].get("enabled"):
         state.cloud.fetch(include_usage=False)
     remote_accounts = state.cloud.cached_remote_accounts()
+    if hasattr(state, "antigravity"):
+        with state.lock:
+            payload["antigravity"] = state.antigravity.snapshot()
     remote_api_identity_ids = {item.get("_apiIdentityId") or item.get("apiIdentityId") for item in remote_accounts if item.get("accountType") == "api"}
     for account in accounts["items"]:
         if account.get("isApiAccount"):
@@ -1387,6 +1399,7 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
             allowed = set(CLOUD_QUEUE_ACTIONS) | {
                 "/api/control/login", "/api/control/setup",
                 "/api/accounts", "/api/accounts/switch", "/api/accounts/rename", "/api/accounts/delete", "/api/accounts/session-refresh", "/api/accounts/device-code",
+                "/api/manage/antigravity/refresh", "/api/manage/antigravity/account",
                 "/api/manage/skills/manage", "/api/manage/skills/assign",
                 "/api/manage/accounts/delete", "/api/manage/accounts/header", "/api/manage/accounts/common-header", "/api/manage/accounts/common", "/api/manage/accounts/migrate-sessions",
                 "/api/manage/server", "/api/manage/update/check", "/api/manage/cloud/queue/cancel",
@@ -1439,6 +1452,14 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
                     return
                 if path in CLOUD_QUEUE_ACTIONS:
                     self.send_json(202, enqueue_management_action(state, control_auth, path, body))
+                    return
+                if path == "/api/manage/antigravity/refresh":
+                    state.antigravity.request_poll()
+                    self.send_json(202, {"queued": True})
+                    return
+                if path == "/api/manage/antigravity/account":
+                    state.antigravity.configure(body.get("accountId"), body)
+                    self.send_json(200, {"antigravity": state.status_payload()["antigravity"]})
                     return
                 if path == "/api/accounts":
                     result = state.create_account(body.get("label"), body.get("accountType", "account"), body.get("apiKey"))
@@ -1517,6 +1538,8 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
     inactive_account_thread.start()
     session_refresh_thread = threading.Thread(target=managed_worker, args=(state.run_session_refreshing,), daemon=True)
     session_refresh_thread.start()
+    antigravity_thread = threading.Thread(target=managed_worker, args=(lambda: state.antigravity.run(state.stop_event, ANTIGRAVITY_POLL_INTERVAL_SECONDS),), name="antigravity-quota", daemon=True)
+    antigravity_thread.start()
     dashboard_cache_thread = threading.Thread(target=state.run_dashboard_cache_maintenance, daemon=True)
     dashboard_cache_thread.start()
     cloud_thread = threading.Thread(target=state.run_cloud_maintenance, name="cloud-maintenance", daemon=True)
@@ -1560,10 +1583,11 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
         state.cloud_maintenance_event.set()
         state.config_monitor_event.set()
         state.token_capture_event.set()
+        state.antigravity.event.set()
         state.cloud.operation_queue.close()
         cloud_thread.join()
         token_thread.join()
-        for worker in (thread, inactive_account_thread, session_refresh_thread, dashboard_cache_thread, config_thread):
+        for worker in (thread, inactive_account_thread, session_refresh_thread, antigravity_thread, dashboard_cache_thread, config_thread):
             worker.join()
         server.server_close()
         state.delivery.close()
