@@ -661,6 +661,21 @@ class MonitorCodexUsageTests(unittest.TestCase):
             refresh_request.assert_called_once()
             self.assertEqual(json.loads(auth_path.read_text(encoding="utf-8"))["tokens"]["refresh_token"], "refresh-new")
 
+    def test_quota_fetch_caps_attempts_even_when_expired_token_is_refreshed(self):
+        for statuses, expected_refresh_calls in (((500, 500, 500), 1), ((None, None, None), 1), ((None, 401, 500), 2), ((500, 500, 401), 1)):
+            with self.subTest(statuses=statuses):
+                opener = mock.Mock()
+                opener.open.side_effect = [
+                    TimeoutError("quota request timed out") if status is None else
+                    urllib.error.HTTPError(monitor_common.USAGE_ENDPOINT, status, "quota request failed", {}, BytesIO(b'{"code":"token_expired"}' if status == 401 else b""))
+                    for status in statuses
+                ]
+                with mock.patch.object(monitor_quota, "refresh_access_token", return_value="access-token") as refresh, mock.patch.object(monitor_common.time, "sleep"):
+                    with self.assertRaises(UsageError):
+                        monitor_quota.fetch_usage({}, opener, None, 10)
+                self.assertEqual(opener.open.call_count, 3)
+                self.assertEqual(refresh.call_count, expected_refresh_calls)
+
     def test_bootstrap_waits_for_complete_auth_instead_of_vaulting_it(self):
         with self.account_directory() as directory:
             auth_path = directory / "auth.json"

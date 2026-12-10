@@ -26,8 +26,8 @@ from monitor_auto_update import AUTO_UPDATE_RESTART, AutoUpdater, installed_vers
 from monitor_cloud import CloudError, CloudManager, control_password_is_compromised, control_password_is_configured, control_password_matches, load_server_config
 from monitor_cloud_queue import OperationSkipped
 from monitor_common import (
-    DEFAULT_REQUEST_TIMEOUT_SECONDS, SESSION_REFRESH_FAILURE_RETRY_SECONDS, SESSION_REFRESH_MAX_ATTEMPTS, UsageError, coerce_float, console_log, empty_cost_totals, format_console_timestamp,
-    is_client_disconnect, now_iso, parse_timestamp, poll_sleep_seconds, retry_operation,
+    DEFAULT_REQUEST_TIMEOUT_SECONDS, SESSION_REFRESH_FAILURE_RETRY_SECONDS, SESSION_REFRESH_MAX_ATTEMPTS, UsageError, UsageNetworkError, coerce_float, console_log, empty_cost_totals, format_console_timestamp,
+    is_client_disconnect, now_iso, parse_timestamp, poll_sleep_seconds,
 )
 from monitor_device_auth import DeviceAuthManager
 from monitor_events import (
@@ -381,7 +381,7 @@ class UsageDashboardState:
         self.last_sample = None
         self.last_error = None
         self.last_acquire_started_at = None
-        self.inactive_account_poll_started_at = {}
+        self.inactive_account_poll_due_at = {}
         self.inactive_account_poll_errors = {}
         self.session_refresh_event = threading.Event()
         self.session_refresh_attempts = {}
@@ -629,7 +629,7 @@ class UsageDashboardState:
         account_status = self.accounts.status()
         with self.lock:
             self.last_acquire_started_at = time.monotonic()
-            self.inactive_account_poll_started_at[self.cloud.usage_account_id(account_status["activeAccountId"])] = self.last_acquire_started_at
+            self.inactive_account_poll_due_at[self.cloud.usage_account_id(account_status["activeAccountId"])] = self.last_acquire_started_at + INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
             previous_token_usage = self.runtime_state.get("tokenUsage")
             if getattr(self.args, "background_token_capture", False):
                 previous_token_usage = (self.runtime_state.get("lastSample") or {}).get("tokenUsage") or previous_token_usage
@@ -715,16 +715,20 @@ class UsageDashboardState:
     def poll_due_inactive_accounts(self, now: float | None = None) -> int:
         if self.opener is None:
             return 0
-        now = time.monotonic() if now is None else now
+        clock = time.monotonic if now is None else lambda: now
         polled = 0
         for credential in self._inactive_usage_credentials():
             active_id = self.accounts.status().get("activeAccountId")
             active_account = next((account for account in self.accounts.status()["items"] if account["id"] == active_id), None)
             if active_id and not (active_account and active_account.get("isApiAccount")) and self.cloud.usage_account_id(active_id) == credential["usageAccountId"]:
                 continue
-            if now - self.inactive_account_poll_started_at.get(credential["usageAccountId"], float("-inf")) < INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS:
-                continue
-            self.inactive_account_poll_started_at[credential["usageAccountId"]] = now
+            account = credential["usageAccountId"]
+            started_at = clock()
+            due_at = started_at + INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
+            with self.lock:
+                if started_at < self.inactive_account_poll_due_at.get(account, float("-inf")):
+                    continue
+                self.inactive_account_poll_due_at[account] = due_at
             try:
                 self._poll_inactive_account(credential)
                 with self.lock:
@@ -733,7 +737,9 @@ class UsageDashboardState:
                 polled += 1
             except Exception as exc:
                 with self.lock:
-                    self.inactive_account_poll_errors[credential["usageAccountId"]] = {"at": now_iso(), "error": str(exc)}
+                    if isinstance(exc, UsageNetworkError) and self.inactive_account_poll_due_at.get(account) == due_at:
+                        self.inactive_account_poll_due_at[account] = clock() + ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
+                    self.inactive_account_poll_errors[account] = {"at": now_iso(), "error": str(exc)}
                 console_log(f"Inactive account usage polling failed for {credential['label']!r}: {exc}", level="error")
         if polled:
             with self.lock:
@@ -742,7 +748,10 @@ class UsageDashboardState:
 
     def inactive_account_poll_wait_seconds(self, now: float | None = None) -> float:
         now = time.monotonic() if now is None else now
-        return min((max(INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS - (now - self.inactive_account_poll_started_at.get(credential["usageAccountId"], float("-inf"))), 0) for credential in self._inactive_usage_credentials()), default=INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
+        credentials = self._inactive_usage_credentials()
+        with self.lock:
+            return min((max(self.inactive_account_poll_due_at.get(credential["usageAccountId"], now) - now, 0) for credential in credentials),
+                       default=INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
 
     def run_inactive_account_polling(self) -> None:
         while self.running:
@@ -977,7 +986,7 @@ class UsageDashboardState:
                 if not self.running:
                     break
             try:
-                retry_operation(self.poll_once)
+                self.poll_once()
             except Exception as exc:
                 with self.lock:
                     self.last_error = str(exc)

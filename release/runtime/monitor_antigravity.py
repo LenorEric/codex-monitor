@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from monitor_accounts import AccountError, normalize_session_refresh
-from monitor_common import SESSION_REFRESH_FAILURE_RETRY_SECONDS, SESSION_REFRESH_MAX_ATTEMPTS, now_iso, parse_timestamp
+from monitor_common import DEFAULT_RETRY_LIMIT, REQUEST_RETRY_DELAY_SECONDS, SESSION_REFRESH_FAILURE_RETRY_SECONDS, SESSION_REFRESH_MAX_ATTEMPTS, now_iso, parse_timestamp
 from monitor_refresh_prompts import next_refresh_prompt
 
 
@@ -20,6 +20,7 @@ ACCOUNT_PREFIX = "v3:antigravity:"
 WINDOW_IDS = {"gemini-5h": "5h", "gemini-weekly": "7d"}
 WINDOW_SECONDS = {"5h": 18000, "7d": 604800}
 AUTHENTICATED = re.compile(rb"\bOAuth: authenticated successfully as ([^\s@,]+@[^\s@,]+)\s*$", re.M)
+NETWORK_FAILURE = re.compile(rb":\s*(?:unexpected )?eof\b|timed?\s*out|\btimeout\b|deadline exceeded|connection (?:refused|reset|aborted|closed)|no such host|network is unreachable|temporary failure in name resolution|broken pipe", re.I)
 TIMEOUT = 35
 RESET_DELAY = 60
 UNSTARTED_RESET_AGE_SECONDS = 365 * 86400
@@ -29,6 +30,10 @@ STATE_KEY = "antigravityQuota"
 
 
 class AntigravityError(RuntimeError):
+    pass
+
+
+class AntigravityNetworkError(AntigravityError):
     pass
 
 
@@ -98,13 +103,27 @@ def transcript_stamps(gemini_home):
 def read_quota(executable):
     with tempfile.TemporaryDirectory(prefix="monitor-agy-") as directory:
         log = Path(directory) / "agy.log"
-        result = subprocess.run([executable, "--log-file", str(log), "usage", "--json"], cwd=directory, env=cli_environment(),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TIMEOUT)
+        try:
+            result = subprocess.run([executable, "--log-file", str(log), "usage", "--json"], cwd=directory, env=cli_environment(),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise AntigravityNetworkError("Antigravity quota query timed out.") from exc
         if result.returncode:
+            if NETWORK_FAILURE.search(result.stderr) or NETWORK_FAILURE.search(result.stdout):
+                raise AntigravityNetworkError("Antigravity quota query failed due to a network error.")
             raise AntigravityError("Antigravity quota query failed. Check that agy 1.5.22 or newer is signed in to a Google subscription account.")
         if not (account_id := account_id_from_log(log)):
             raise AntigravityError("Could not verify the Google account for this quota query.")
         return account_id, quota_windows(json.loads(result.stdout))
+
+
+def poll_quota(executable, stopping):
+    for attempt in range(DEFAULT_RETRY_LIMIT + 1):
+        try:
+            return read_quota(executable)
+        except AntigravityNetworkError:
+            if attempt == DEFAULT_RETRY_LIMIT or stopping.wait(REQUEST_RETRY_DELAY_SECONDS):
+                raise
 
 
 def wake_window(executable, expected_account, claim, stopping, ignore_conversation):
@@ -299,7 +318,7 @@ class AntigravityQuota:
                     raise
             if not claimed or stopping.is_set():
                 return
-            observed_account, windows = read_quota(executable)
+            observed_account, windows = poll_quota(executable, stopping)
             checked_at = time.time()
             self.accept(observed_account, windows, checked_at)
             if observed_account != account:
@@ -356,11 +375,13 @@ class AntigravityQuota:
             self.reset_probes.update({(active, label): boundary for label, boundary, due in pending if due <= now})
             try:
                 executable = find_agy()
-                account, windows = read_quota(executable)
+                account, windows = poll_quota(executable, stopping)
                 if not stopping.is_set():
                     self.accept(account, windows, time.time())
                     self.refresh(executable, account, windows, stopping)
             except (AntigravityError, OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+                if isinstance(exc, AntigravityNetworkError):
+                    regular_at = time.monotonic() + active_interval
                 with self.lock:
                     self.error = str(exc) if isinstance(exc, AntigravityError) else "Antigravity quota or refresh request failed."
                     if self.refresh_status == "Starting the Gemini quota window…":

@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import http.client
 import json
 import math
 import os
@@ -44,7 +45,8 @@ PLAN_MULTIPLIERS = {
 MIN_DELTA_COST_PER_PERCENT_USD = 0.01
 RATIO_DEVIATION_MULTIPLIER = 3.0
 RESET_TIME_JITTER_SECONDS = 60
-DEFAULT_RETRY_LIMIT = 3
+DEFAULT_RETRY_LIMIT = 2
+REQUEST_RETRY_DELAY_SECONDS = 1
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 10
 SESSION_REFRESH_MAX_ATTEMPTS = 10
 SESSION_REFRESH_FAILURE_RETRY_SECONDS = 60 * 60
@@ -57,11 +59,15 @@ UNKNOWN_EVENT_ACCOUNT_LABEL = "Unknown"
 class UsageError(RuntimeError):
     pass
 
+class UsageNetworkError(UsageError):
+    pass
+
 class UsageHttpError(UsageError):
-    def __init__(self, method: str, url: str, status: int, body: str):
+    def __init__(self, method: str, url: str, status: int, body: str, attempts: int = 1):
         super().__init__(f"{method} {url} -> HTTP {status}: {body[:500]}")
         self.status = status
         self.body = body
+        self.attempts = attempts
 
     def is_expired_token(self) -> bool:
         text = self.body.casefold()
@@ -235,15 +241,6 @@ def opener_for(home: Path) -> urllib.request.OpenerDirector:
     proxies = load_windows_system_proxy() or load_environment_proxy() or load_proxy_config(home)
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), SafeRedirectHandler())
 
-def retry_operation(operation, retries: int = DEFAULT_RETRY_LIMIT, delay_seconds: float = 1.0):
-    for attempt in range(retries + 1):
-        try:
-            return operation()
-        except Exception:
-            if attempt >= retries:
-                raise
-            time.sleep(delay_seconds)
-
 def request_json(opener: urllib.request.OpenerDirector, method: str, url: str, headers: dict, body: dict | None = None, timeout: int = DEFAULT_REQUEST_TIMEOUT_SECONDS, retries: int = DEFAULT_RETRY_LIMIT, retry_network_errors_forever: bool = True, response_callback=None) -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode("utf-8")
     redirected_headers = {key: value for key, value in headers.items() if key.lower() not in {"authorization", "proxy-authorization", "chatgpt-account-id"}}
@@ -257,31 +254,33 @@ def request_json(opener: urllib.request.OpenerDirector, method: str, url: str, h
         if stop is not None and stop.is_set():
             raise UsageError("HTTP acquisition cancelled during shutdown")
         try:
-            with opener.open(request, timeout=timeout) as response:
-                raw = response.read()
-                try:
-                    decoded = json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    raw = response.read()
+                    try:
+                        decoded = json.loads(raw.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        if response_callback:
+                            response_callback(response.status, raw.decode("utf-8", errors="replace"))
+                        raise UsageError(f"Incompatible API response from {method} {url}: expected UTF-8 JSON") from exc
                     if response_callback:
-                        response_callback(response.status, raw.decode("utf-8", errors="replace"))
-                    raise UsageError(f"Incompatible API response from {method} {url}: expected UTF-8 JSON") from exc
+                        response_callback(response.status, decoded)
+                    return response.status, decoded
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    error = UsageHttpError(method, url, exc.code, exc.read().decode("utf-8", errors="replace"), attempts=attempt + 1)
                 if response_callback:
-                    response_callback(response.status, decoded)
-                return response.status, decoded
-        except urllib.error.HTTPError as exc:
-            error = UsageHttpError(method, url, exc.code, exc.read().decode("utf-8", errors="replace"))
-            if response_callback:
-                response_callback(exc.code, error.body)
-            if error.is_expired_token() or attempt >= retries:
-                raise error from exc
-        except (urllib.error.URLError, OSError) as exc:
+                    response_callback(exc.code, error.body)
+                if error.is_expired_token() or attempt >= retries:
+                    raise error from exc
+        except (OSError, http.client.HTTPException) as exc:
             if not retry_network_errors_forever and attempt >= retries:
-                raise UsageError(f"{method} {url} -> network error: {exc}") from exc
+                raise UsageNetworkError(f"{method} {url} -> network error: {exc}") from exc
             if retry_network_errors_forever:
-                stop.wait(1) if stop is not None else time.sleep(1)
+                stop.wait(REQUEST_RETRY_DELAY_SECONDS) if stop is not None else time.sleep(REQUEST_RETRY_DELAY_SECONDS)
                 continue
         attempt += 1
-        stop.wait(1) if stop is not None else time.sleep(1)
+        stop.wait(REQUEST_RETRY_DELAY_SECONDS) if stop is not None else time.sleep(REQUEST_RETRY_DELAY_SECONDS)
 
 def refresh_access_token(auth: dict, opener: urllib.request.OpenerDirector, auth_path: Path | None, timeout: int, retries: int = DEFAULT_RETRY_LIMIT, auth_lock=None, refreshed_callback=None, allow_refresh: bool = True, force_refresh: bool = False) -> str:
     tokens = auth.get("tokens") or {}
@@ -316,7 +315,8 @@ def refresh_access_token(auth: dict, opener: urllib.request.OpenerDirector, auth
             "refresh_token": tokens["refresh_token"],
         }, timeout, 0, False)
     except UsageError as exc:
-        raise UsageError(f"token refresh failed without retry because rotating-token requests are not safely repeatable: {exc}") from exc
+        error_type = UsageNetworkError if isinstance(exc, UsageNetworkError) else UsageError
+        raise error_type(f"token refresh failed without retry because rotating-token requests are not safely repeatable: {exc}") from exc
     if status != 200 or not isinstance(refreshed, dict) or not isinstance(refreshed.get("access_token"), str) or not refreshed["access_token"]:
         raise UsageError(f"token refresh did not return access_token: HTTP {status}")
     if any(refreshed.get(key) is not None and (not isinstance(refreshed[key], str) or not refreshed[key]) for key in ("id_token", "refresh_token", "account_id")):

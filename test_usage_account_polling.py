@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from monitor_accounts import AccountManager
+from monitor_common import UsageNetworkError
 from monitor_dashboard import UsageDashboardState, dashboard_account_status
 
 
@@ -23,14 +24,15 @@ class UsageAccountPollingTests(unittest.TestCase):
             inactive_ready_credentials=lambda include_active=False: [{"id": slot, "label": slot, "data": json.dumps({"tokens": {}}).encode()} for slot in slots if include_active or slot != active],
         )
         state.cloud = SimpleNamespace(usage_account_id=lambda slot: slots[slot])
-        state.inactive_account_poll_started_at = {}
+        state.lock = threading.RLock()
+        state.inactive_account_poll_due_at = {}
         return state
 
     def test_duplicates_are_polled_once_using_latest_surviving_slot(self):
         state = self.state()
         self.assertEqual([(r["usageAccountId"], r["id"]) for r in state._inactive_usage_credentials()], [("b", "b1"), ("c", "c1")])
-        state.inactive_account_poll_started_at["b"] = 100
-        state.inactive_account_poll_started_at["c"] = 100
+        state.inactive_account_poll_due_at["b"] = 280
+        state.inactive_account_poll_due_at["c"] = 280
         self.assertEqual(state.inactive_account_poll_wait_seconds(101), 179)
         with mock.patch.object(state, "_poll_inactive_account") as poll:
             self.assertEqual(state.poll_due_inactive_accounts(101), 0)
@@ -38,8 +40,8 @@ class UsageAccountPollingTests(unittest.TestCase):
 
     def test_switching_duplicate_slots_preserves_account_timer(self):
         state = self.state("b2")
-        state.inactive_account_poll_started_at["a"] = 100
-        state.inactive_account_poll_started_at["c"] = 100
+        state.inactive_account_poll_due_at["a"] = 280
+        state.inactive_account_poll_due_at["c"] = 280
         self.assertEqual({r["usageAccountId"] for r in state._inactive_usage_credentials()}, {"a", "c"})
         self.assertEqual(state.poll_due_inactive_accounts(101), 0)
 
@@ -51,7 +53,6 @@ class UsageAccountPollingTests(unittest.TestCase):
 
     def test_one_request_per_inactive_account_and_shared_failure_health(self):
         state = self.state()
-        state.lock = threading.RLock()
         state.inactive_account_poll_errors = {}
         state.usage_data = SimpleNamespace(ingest_local=mock.Mock())
         with mock.patch.object(state, "_poll_inactive_account", side_effect=[RuntimeError("offline"), None]) as poll, \
@@ -60,6 +61,19 @@ class UsageAccountPollingTests(unittest.TestCase):
             self.assertEqual([call.args[0]["id"] for call in poll.call_args_list], ["b1", "c1"])
             self.assertEqual(set(state.inactive_account_poll_errors), {"b"})
             self.assertEqual(state.poll_due_inactive_accounts(101), 0)
+
+    def test_network_failure_advances_only_the_affected_account_then_restores_cadence(self):
+        state = self.state()
+        state.inactive_account_poll_errors = {}
+        with mock.patch.object(state, "_poll_inactive_account", side_effect=[UsageNetworkError("offline"), None, None]) as poll, \
+                mock.patch.object(state, "_signal_dashboard_cache"), mock.patch("builtins.print"):
+            self.assertEqual(state.poll_due_inactive_accounts(100), 1)
+            self.assertEqual(state.inactive_account_poll_due_at, {"b": 190, "c": 280})
+            self.assertEqual(state.inactive_account_poll_wait_seconds(101), 89)
+            self.assertEqual(state.poll_due_inactive_accounts(189), 0)
+            self.assertEqual(state.poll_due_inactive_accounts(190), 1)
+            self.assertEqual([call.args[0]["id"] for call in poll.call_args_list], ["b1", "c1", "b1"])
+            self.assertEqual(state.inactive_account_poll_due_at, {"b": 370, "c": 280})
 
     def test_deletion_persists_identity_without_changing_usage_order(self):
         directory = Path.cwd() / f".test-account-order-{uuid.uuid4().hex}"

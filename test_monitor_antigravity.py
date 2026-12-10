@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -193,3 +194,34 @@ class AntigravityTests(unittest.TestCase):
                 mock.patch.object(self.monitor, "accept"):
             self.monitor.run(stopping, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
         self.assertEqual(polls, [0, 20, 82, 172, 262, 352, 442, 532, 622, 712, 2062])
+
+    def test_network_failure_retries_then_uses_active_interval_until_recovery(self):
+        stopping = threading.Event()
+        clock, attempts = 0, []
+
+        def wait(seconds):
+            nonlocal clock
+            clock += seconds
+            if clock > 1442:
+                stopping.set()
+            return stopping.is_set()
+
+        def run(command, **kwargs):
+            attempts.append(clock)
+            if len(attempts) == 2:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            if len(attempts) <= 3:
+                return subprocess.CompletedProcess(command, 1, b"", b'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF')
+            return subprocess.CompletedProcess(command, 0, b"{}", b"")
+
+        with mock.patch("monitor_antigravity.Path.home", return_value=self.root), \
+                mock.patch("monitor_antigravity.time.monotonic", side_effect=lambda: clock), \
+                mock.patch.object(stopping, "wait", side_effect=wait), mock.patch.object(self.monitor.event, "wait", side_effect=wait), \
+                mock.patch("monitor_antigravity.find_agy", return_value="agy"), \
+                mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)), \
+                mock.patch("monitor_antigravity.subprocess.run", side_effect=run), \
+                mock.patch("monitor_antigravity.account_id_from_log", return_value=self.account), \
+                mock.patch("monitor_antigravity.quota_windows", return_value={}):
+            self.monitor.run(stopping, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
+        self.assertEqual(attempts, [0, 1, 2, 92, 1442])
+        self.assertIsNone(self.monitor.error)

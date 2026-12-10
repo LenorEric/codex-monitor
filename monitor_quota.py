@@ -41,7 +41,7 @@ def compact_quota(data: dict) -> dict:
 def fetch_usage(auth: dict, opener: urllib.request.OpenerDirector, auth_path: Path | None, timeout: int, debug: dict | None = None, retries: int = DEFAULT_RETRY_LIMIT, auth_lock=None, refreshed_callback=None, allow_token_refresh: bool = True) -> dict:
     debug = debug if debug is not None else {}
     response_callback = debug.pop("_response_callback", None)
-    def request():
+    def request(retries_remaining):
         received = False
         def capture(status, body):
             nonlocal received
@@ -51,7 +51,7 @@ def fetch_usage(auth: dict, opener: urllib.request.OpenerDirector, auth_path: Pa
             except Exception as exc:
                 console_log(f"Raw quota response logging failed: {exc}", level="error")
         try:
-            status, body = request_json(opener, "GET", USAGE_ENDPOINT, headers, timeout=timeout, retries=retries,
+            status, body = request_json(opener, "GET", USAGE_ENDPOINT, headers, timeout=timeout, retries=retries_remaining, retry_network_errors_forever=False,
                 **({"response_callback": capture} if response_callback else {}))
         except UsageHttpError as exc:
             if response_callback and not received:
@@ -79,13 +79,13 @@ def fetch_usage(auth: dict, opener: urllib.request.OpenerDirector, auth_path: Pa
     })
     started_at = time.monotonic()
     try:
-        status, data = request()
+        status, data = request(retries)
     except UsageHttpError as exc:
-        if not exc.is_expired_token():
+        if not exc.is_expired_token() or exc.attempts > retries:
             raise
         headers["Authorization"] = f"Bearer {refresh_access_token(auth, opener, auth_path, timeout, retries, auth_lock, refreshed_callback, True, True)}"
         debug["expiredTokenRefreshAt"] = now_iso()
-        status, data = request()
+        status, data = request(retries - exc.attempts)
     debug.update({
         "completedAt": now_iso(),
         "durationMs": round((time.monotonic() - started_at) * 1000, 3),
