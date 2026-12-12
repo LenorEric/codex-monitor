@@ -189,7 +189,7 @@ class AntigravityQuota:
         return account, self.data["profiles"].get(account, {}).get("label") or f"Gemini · {account[-8:]}"
 
     def snapshot(self):
-        return {"activeAccountId": self.data["active"] if not self.error else None, "error": self.error, "refreshStatus": self.refresh_status,
+        return {"activeAccountId": self.data["active"], "error": self.error, "refreshStatus": self.refresh_status,
                 "accounts": [{"id": key, "label": self.map_account(key)[1], "checkedAt": value.get("checkedAt"),
                               "windows": value.get("windows", {}), "sessionRefresh": value.get("sessionRefresh")}
                              for key, value in self.data["profiles"].items()]}

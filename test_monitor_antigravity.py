@@ -196,6 +196,9 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(polls, [0, 20, 82, 172, 262, 352, 442, 532, 622, 712, 2062])
 
     def test_network_failure_retries_then_uses_active_interval_until_recovery(self):
+        now = int(time.time())
+        self.monitor.accept(self.account, {"5h": {"usedPercent": 20, "resetAt": now + 3600, "plan": "unknown"}}, now)
+        last_success = self.monitor.snapshot()
         stopping = threading.Event()
         clock, attempts = 0, []
 
@@ -212,6 +215,8 @@ class AntigravityTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
             if len(attempts) <= 3:
                 return subprocess.CompletedProcess(command, 1, b"", b'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF')
+            if len(attempts) == 4:
+                self.assertEqual(self.monitor.snapshot(), last_success | {"error": "Antigravity quota query failed due to a network error."})
             return subprocess.CompletedProcess(command, 0, b"{}", b"")
 
         with mock.patch("monitor_antigravity.Path.home", return_value=self.root), \

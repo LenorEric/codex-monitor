@@ -38,6 +38,22 @@ class UsageAccountPollingTests(unittest.TestCase):
             self.assertEqual(state.poll_due_inactive_accounts(101), 0)
             poll.assert_not_called()
 
+    def test_active_poll_rechecks_deadline_after_hibernation(self):
+        state = self.state()
+        state.running = True
+        state.last_acquire_started_at = 100
+        state.wake_event = mock.Mock()
+        state.wake_event.wait.return_value = False
+
+        def poll():
+            state.running = False
+
+        with mock.patch("monitor_dashboard.quota_poll_clock", side_effect=[100, 102, 3702]), mock.patch.object(state, "poll_once", side_effect=poll) as poll_once:
+            state.run()
+
+        self.assertEqual(state.wake_event.wait.call_args_list, [mock.call(2), mock.call(2)])
+        poll_once.assert_called_once_with()
+
     def test_switching_duplicate_slots_preserves_account_timer(self):
         state = self.state("b2")
         state.inactive_account_poll_due_at["a"] = 280

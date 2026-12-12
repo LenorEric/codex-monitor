@@ -49,6 +49,7 @@ MANAGEMENT_HTML_PATH = Path(__file__).with_name("management.html")
 DASHBOARD_PORT = 8765
 DASHBOARD_INSTANCE_NAME = f"CodexUsageMonitorDashboard-{DASHBOARD_PORT}"
 ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS = 90
+ACTIVE_ACCOUNT_POLL_MAX_WAIT_SECONDS = 2
 ANTIGRAVITY_POLL_INTERVAL_SECONDS = 15 * ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
 INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS = 3 * 60
 SESSION_REFRESH_RESET_LATENCY_SECONDS = 60
@@ -280,6 +281,13 @@ def format_remaining_time(seconds: float) -> str:
 def format_last_update(checked_at: str | None, now: float) -> str:
     timestamp = parse_timestamp(checked_at)
     return "-" if timestamp is None else f"{max(0, int(now - timestamp))}s ago"
+
+def quota_poll_clock() -> float:
+    # Linux's monotonic clock pauses during suspend. Windows' includes it.
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
 
 def dashboard_window_display(sample: dict, label: str, duration_seconds: int, now: float | None = None) -> dict:
     window = (sample.get("windows") or {}).get(label) or {}
@@ -623,13 +631,13 @@ class UsageDashboardState:
         if account_status["awaitingLogin"]:
             with self.lock:
                 self.last_error = account_status["error"] or "Waiting for Codex login to create auth.json"
-                self.last_acquire_started_at = time.monotonic()
+                self.last_acquire_started_at = quota_poll_clock()
             return {}
         self.sync_active_account_from_live()
         account_status = self.accounts.status()
         with self.lock:
-            self.last_acquire_started_at = time.monotonic()
-            self.inactive_account_poll_due_at[self.cloud.usage_account_id(account_status["activeAccountId"])] = self.last_acquire_started_at + INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
+            self.last_acquire_started_at = quota_poll_clock()
+            self.inactive_account_poll_due_at[self.cloud.usage_account_id(account_status["activeAccountId"])] = time.monotonic() + INACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS
             previous_token_usage = self.runtime_state.get("tokenUsage")
             if getattr(self.args, "background_token_capture", False):
                 previous_token_usage = (self.runtime_state.get("lastSample") or {}).get("tokenUsage") or previous_token_usage
@@ -981,7 +989,9 @@ class UsageDashboardState:
     def run(self) -> None:
         while self.running:
             if self.last_acquire_started_at is not None:
-                self.wake_event.wait(poll_sleep_seconds(self.last_acquire_started_at, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS))
+                remaining = poll_sleep_seconds(self.last_acquire_started_at, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS, now=quota_poll_clock())
+                if remaining > 0 and not self.wake_event.wait(min(remaining, ACTIVE_ACCOUNT_POLL_MAX_WAIT_SECONDS)):
+                    continue
                 self.wake_event.clear()
                 if not self.running:
                     break
