@@ -175,10 +175,10 @@ class AntigravityTests(unittest.TestCase):
         def wait(seconds):
             nonlocal clock
             previous, clock = clock, clock + seconds
-            for when, path in ((20, desktop), (82, cli), (100, internal)):
+            for when, path in ((20, desktop), (82, cli), (100, internal), (400, desktop)):
                 if previous < when <= clock:
-                    path.write_bytes(b"updated transcript\n")
-            if clock > 2062:
+                    path.write_bytes(f"updated transcript at {when}\n".encode())
+            if clock > 1840:
                 stopping.set()
 
         def read(_):
@@ -193,7 +193,7 @@ class AntigravityTests(unittest.TestCase):
                 mock.patch("monitor_antigravity.read_quota", side_effect=read), \
                 mock.patch.object(self.monitor, "accept"):
             self.monitor.run(stopping, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
-        self.assertEqual(polls, [0, 20, 82, 172, 262, 352, 442, 532, 622, 712, 2062])
+        self.assertEqual(polls, [0, 90, 180, 400, 490, 1840])
 
     def test_network_failure_retries_then_uses_active_interval_until_recovery(self):
         now = int(time.time())

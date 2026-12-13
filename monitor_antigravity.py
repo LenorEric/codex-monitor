@@ -25,7 +25,7 @@ TIMEOUT = 35
 RESET_DELAY = 60
 UNSTARTED_RESET_AGE_SECONDS = 365 * 86400
 TRANSCRIPT_SCAN_SECONDS = 2
-ACTIVITY_HOLD_SECONDS = 600
+ACTIVITY_HOLD_SECONDS = 120
 STATE_KEY = "antigravityQuota"
 
 
@@ -345,8 +345,9 @@ class AntigravityQuota:
         gemini_home = Path.home() / ".gemini"
         previous_transcripts = transcript_stamps(gemini_home)
         scan_at = time.monotonic() + TRANSCRIPT_SCAN_SECONDS
-        active_until = 0
-        regular_at = 0
+        last_poll = -float("inf")
+        last_activity = -float("inf")
+        network_failed = False
         while not stopping.is_set():
             with self.lock:
                 self.event.clear()
@@ -357,33 +358,33 @@ class AntigravityQuota:
                            if self.reset_probes.get((active, label)) != boundary]
                 reset_at = min((due for _, _, due in pending), default=float("inf"))
             monotonic = time.monotonic()
-            transcript_changed = False
             if monotonic >= scan_at:
                 transcripts = transcript_stamps(gemini_home)
-                transcript_changed = any(previous_transcripts.get(path) != stamp and path.parents[2].name not in self.refresh_conversations
-                                         for path, stamp in transcripts.items())
+                if any(previous_transcripts.get(path) != stamp and path.parents[2].name not in self.refresh_conversations
+                       for path, stamp in transcripts.items()):
+                    last_activity = monotonic
                 previous_transcripts = transcripts
                 scan_at = monotonic + TRANSCRIPT_SCAN_SECONDS
-                if transcript_changed:
-                    active_until = monotonic + ACTIVITY_HOLD_SECONDS
-            if not manual and not transcript_changed and monotonic < regular_at and now < reset_at:
-                self.event.wait(min(regular_at - monotonic, reset_at - now, scan_at - monotonic))
+            period = active_interval if monotonic < last_activity + ACTIVITY_HOLD_SECONDS or network_failed else idle_interval
+            due = last_poll + period
+            if not manual and monotonic < due and now < reset_at:
+                self.event.wait(min(due - monotonic, reset_at - now, scan_at - monotonic))
                 continue
-            if transcript_changed or monotonic >= regular_at:
-                regular_at = monotonic + (active_interval if monotonic < active_until else idle_interval)
             # A stale reset triggers one extra query. Regular samples can still confirm it.
             self.reset_probes.update({(active, label): boundary for label, boundary, due in pending if due <= now})
             try:
                 executable = find_agy()
                 account, windows = poll_quota(executable, stopping)
+                network_failed = False
                 if not stopping.is_set():
                     self.accept(account, windows, time.time())
                     self.refresh(executable, account, windows, stopping)
             except (AntigravityError, OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, OverflowError) as exc:
-                if isinstance(exc, AntigravityNetworkError):
-                    regular_at = time.monotonic() + active_interval
+                network_failed = isinstance(exc, AntigravityNetworkError)
                 with self.lock:
                     self.error = str(exc) if isinstance(exc, AntigravityError) else "Antigravity quota or refresh request failed."
                     if self.refresh_status == "Starting the Gemini quota window…":
                         self.refresh_status = "Gemini quota window restart could not be confirmed."
                     self.signal()
+            finally:
+                last_poll = time.monotonic()
