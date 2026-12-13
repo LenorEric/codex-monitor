@@ -1,5 +1,5 @@
 {
-  "version": "1.7.4",
+  "version": "1.7.5",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
@@ -14,8 +14,8 @@
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },
     "management.html": {
-      "size": 95791,
-      "sha256": "70be738df8e5e9bb16f83806f2eed8973e5fbb975d5780d62a0314b4b6623934"
+      "size": 97732,
+      "sha256": "259c9a5c9c3cbc18be47e70008f45fe26a3184eb4060a080de11dfb843bcb6c6"
     },
     "monitor_accounts.py": {
       "size": 76165,
@@ -171,7 +171,7 @@
     },
     "version.json": {
       "size": 87,
-      "sha256": "a4eafd0be059d66a9b77b98a3043533ddffa597d6160a9ff0eb7a2825d76378c"
+      "sha256": "fd14a70ced4034ea7ba5f45fa52ccfe94ffaef1e804b5970f265a53f2da68cfc"
     }
   }
 }
