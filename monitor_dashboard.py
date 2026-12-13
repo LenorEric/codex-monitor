@@ -23,6 +23,7 @@ from pathlib import Path
 
 from monitor_accounts import AccountError, AccountManager, auth_fingerprint, is_api_auth, remove_directory
 from monitor_auto_update import AUTO_UPDATE_RESTART, AutoUpdater, installed_version
+from monitor_banked_resets import BankedResets
 from monitor_cloud import CloudError, CloudManager, control_password_is_compromised, control_password_is_configured, control_password_matches, load_server_config
 from monitor_cloud_queue import OperationSkipped
 from monitor_common import (
@@ -384,6 +385,7 @@ class UsageDashboardState:
         self._dashboard_cloud_pending = False
         self.token_capture_event = threading.Event()
         self.stop_event = threading.Event()
+        self.banked_resets = BankedResets(self, data_home / "banked_resets.json")
         self.cloud_maintenance_connection_failed = False
         self.running = True
         self.last_sample = None
@@ -475,6 +477,10 @@ class UsageDashboardState:
         sample["sync"] = sample.get("sync") or {"version": 1, "originMachineId": self.cloud.machine_id, "accountId": self.cloud.usage_account_id(sample.get("accountSlotId"))}
         sample["sync"] = add_record_provenance("quota", sample, self.cloud.machine_id, sample["sync"]["accountId"])["sync"]
         raw_windows = copy.deepcopy(sample.get("windows") or {})
+        banked_resets = getattr(self, "banked_resets", None)
+        compact = (sample.get("remoteUsage") or {}).get("compactQuota") or {}
+        if banked_resets is not None and compact.get("complete") and not sample.get("isApiAccount"):
+            banked_resets.observe(sample["sync"]["accountId"], raw_windows, parse_timestamp(sample["checkedAt"]))
         self.usage_data.record_quota(sample)
         from monitor_usage_sync import record_account_key
         from monitor_sampling import WINDOWS, accepted_windows
@@ -1044,6 +1050,17 @@ class UsageDashboardState:
             self._signal_dashboard_cache()
         self.wake_event.set()
         self.inactive_account_poll_event.set()
+        if hasattr(self, "banked_resets"):
+            self.banked_resets.event.set()
+
+    def refresh_quota_after_banked_reset(self, identity: str) -> None:
+        active = self.accounts.status()["activeAccountId"]
+        if self.cloud.usage_account_id(active) == identity:
+            self.wake_event.set()
+        else:
+            with self.lock:
+                self.inactive_account_poll_due_at.pop(identity, None)
+            self.inactive_account_poll_event.set()
 
     def sync_active_account_from_live(self) -> bool:
         changed, external_update = self.accounts.reconcile_active_from_live()
@@ -1259,6 +1276,8 @@ def management_payload(state: UsageDashboardState, include_remote: bool = False,
     for account in accounts["items"]:
         if account.get("isApiAccount"):
             account["canShare"] = bool(account.get("ready")) and api_identity_ids.get(account["id"]) not in remote_api_identity_ids
+        elif hasattr(state, "banked_resets"):
+            account["autoResetEnabled"] = state.banked_resets.enabled(account["usageAccountId"])
     payload["remoteAccounts"] = dashboard_remote_accounts(remote_accounts, set(api_identity_ids.values()), state.accounts.cloud_account_keys())
     return payload
 
@@ -1422,7 +1441,7 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
             path = urllib.parse.urlparse(self.path).path
             allowed = set(CLOUD_QUEUE_ACTIONS) | {
                 "/api/control/login", "/api/control/setup",
-                "/api/accounts", "/api/accounts/switch", "/api/accounts/rename", "/api/accounts/delete", "/api/accounts/session-refresh", "/api/accounts/device-code",
+                "/api/accounts", "/api/accounts/switch", "/api/accounts/rename", "/api/accounts/delete", "/api/accounts/session-refresh", "/api/accounts/auto-reset", "/api/accounts/device-code",
                 "/api/manage/antigravity/refresh", "/api/manage/antigravity/account",
                 "/api/manage/skills/manage", "/api/manage/skills/assign",
                 "/api/manage/accounts/delete", "/api/manage/accounts/header", "/api/manage/accounts/common-header", "/api/manage/accounts/common", "/api/manage/accounts/migrate-sessions",
@@ -1496,6 +1515,9 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
                 elif path == "/api/accounts/session-refresh":
                     result = state.accounts.set_session_refresh(body.get("accountId"), body.get("sessionRefresh"))
                     state.session_refresh_event.set()
+                elif path == "/api/accounts/auto-reset":
+                    self.send_json(200, state.banked_resets.configure(body.get("accountId"), body.get("enabled")))
+                    return
                 elif path == "/api/accounts/device-code":
                     self.send_json(200, {"deviceAuth": state.regenerate_device_code(body.get("accountId"))}, sanitize=False)
                     return
@@ -1562,6 +1584,8 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
     inactive_account_thread.start()
     session_refresh_thread = threading.Thread(target=managed_worker, args=(state.run_session_refreshing,), daemon=True)
     session_refresh_thread.start()
+    banked_reset_thread = threading.Thread(target=managed_worker, args=(state.banked_resets.run,), name="banked-resets", daemon=True)
+    banked_reset_thread.start()
     antigravity_thread = threading.Thread(target=managed_worker, args=(lambda: state.antigravity.run(state.stop_event, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS),), name="antigravity-quota", daemon=True)
     antigravity_thread.start()
     dashboard_cache_thread = threading.Thread(target=state.run_dashboard_cache_maintenance, daemon=True)
@@ -1599,6 +1623,7 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
             console_log(f"Final auth.json reconciliation failed: {exc}", level="error")
         state.running = False
         state.stop_event.set()
+        state.banked_resets.event.set()
         state.device_auth.stop()
         state.wake_event.set()
         state.inactive_account_poll_event.set()
@@ -1611,7 +1636,7 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
         state.cloud.operation_queue.close()
         cloud_thread.join()
         token_thread.join()
-        for worker in (thread, inactive_account_thread, session_refresh_thread, antigravity_thread, dashboard_cache_thread, config_thread):
+        for worker in (thread, inactive_account_thread, session_refresh_thread, banked_reset_thread, antigravity_thread, dashboard_cache_thread, config_thread):
             worker.join()
         server.server_close()
         state.delivery.close()

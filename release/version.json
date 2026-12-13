@@ -1,5 +1,5 @@
 {
-  "version": "1.7.2",
+  "version": "1.7.3",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
@@ -14,8 +14,8 @@
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },
     "management.html": {
-      "size": 95029,
-      "sha256": "106f893712b930b39e2a60f76f39f27c60645c07f858f092dc31c6f4c930236f"
+      "size": 95795,
+      "sha256": "2cf8b7ca21265de491f230c6b38f4f4cc9ad39ce851bf4209626a2046c0e6398"
     },
     "monitor_accounts.py": {
       "size": 76165,
@@ -28,6 +28,10 @@
     "monitor_auto_update.py": {
       "size": 10476,
       "sha256": "56a9931fd8f14183fca4c7a14a097c5712a67f569c17720e07bf3a9317e975a2"
+    },
+    "monitor_banked_resets.py": {
+      "size": 14637,
+      "sha256": "2d2a93727af270cd10751759952dd9eeb7a3ff286327ded12f8a8fcb8b787f92"
     },
     "monitor_canonical.py": {
       "size": 17186,
@@ -66,8 +70,8 @@
       "sha256": "869548880052f5ec6b3a19ecae77b36da91f5e54e298cb75d00bc6ea9035b007"
     },
     "monitor_dashboard.py": {
-      "size": 94818,
-      "sha256": "eea60ddebba48a68ecfa20fb31645c15e2ce5337fcd9c7c6f611421d2a9f11b0"
+      "size": 96372,
+      "sha256": "1ffc4a00175ec6efd60af46d800c6be31355049e4f1db741505eb93ea1a087e4"
     },
     "monitor_delivery.py": {
       "size": 45283,
@@ -167,7 +171,7 @@
     },
     "version.json": {
       "size": 87,
-      "sha256": "8398455435ff3206e74fc93c091676fbc28276494dc612e3d816bba28461eae5"
+      "sha256": "9eee9481fa7f421d250d1ee530ec9d40a6f0afbad7528e5fc8f9bd0afb102546"
     }
   }
 }

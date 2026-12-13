@@ -25,6 +25,7 @@ RUNTIME_FILES = (
     "monitor_desktop_sidebar.py",
     "monitor_migrations.py",
     "monitor_auto_update.py",
+    "monitor_banked_resets.py",
     "monitor_dependencies.py",
     "monitor_cloud.py",
     "monitor_cloud_contract.py",
