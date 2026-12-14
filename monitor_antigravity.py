@@ -20,7 +20,20 @@ ACCOUNT_PREFIX = "v3:antigravity:"
 WINDOW_IDS = {"gemini-5h": "5h", "gemini-weekly": "7d"}
 WINDOW_SECONDS = {"5h": 18000, "7d": 604800}
 AUTHENTICATED = re.compile(rb"\bOAuth: authenticated successfully as ([^\s@,]+@[^\s@,]+)\s*$", re.M)
-NETWORK_FAILURE = re.compile(rb":\s*(?:unexpected )?eof\b|timed?\s*out|\btimeout\b|deadline exceeded|connection (?:refused|reset|aborted|closed)|no such host|network is unreachable|temporary failure in name resolution|broken pipe", re.I)
+NETWORK_FAILURE = re.compile(
+    rb":\s*(?:unexpected )?eof\b"
+    rb"|\bunexpected\s+eof\b"
+    rb"|eof occurred in violation of protocol"
+    rb"|timed?\s*out|\btimeout\b|deadline exceeded"
+    rb"|connection (?:refused|reset|aborted|closed)"
+    rb"|no such host|network is unreachable|temporary failure in name resolution|broken pipe"
+    rb"|proxyconnect|bad gateway|gateway timeout|service unavailable"
+    rb"|\b(?:tls|ssl)\b[^.\r\n]{0,60}(?:handshake|eof|reset|aborted|closed|timeout|timed?\s*out|failure|error)"
+    rb"|remote error:\s*tls"
+    rb"|dial tcp\b|wsarecv|wsasend|forcibly closed|no route to host|host is unreachable"
+    rb"|server closed idle connection|http2:\s*client connection lost|code\s*=\s*unavailable\b",
+    re.I,
+)
 TIMEOUT = 35
 RESET_DELAY = 60
 UNSTARTED_RESET_AGE_SECONDS = 365 * 86400
@@ -100,8 +113,18 @@ def transcript_stamps(gemini_home):
     return stamps
 
 
+def _is_network_failure(stderr, stdout, log):
+    if NETWORK_FAILURE.search(stderr) or NETWORK_FAILURE.search(stdout):
+        return True
+    try:
+        with log.open("rb") as stream:
+            return bool(NETWORK_FAILURE.search(stream.read(1024 * 1024)))
+    except OSError:
+        return False
+
+
 def read_quota(executable):
-    with tempfile.TemporaryDirectory(prefix="monitor-agy-") as directory:
+    with tempfile.TemporaryDirectory(prefix="monitor-agy-", ignore_cleanup_errors=True) as directory:
         log = Path(directory) / "agy.log"
         try:
             result = subprocess.run([executable, "--log-file", str(log), "usage", "--json"], cwd=directory, env=cli_environment(),
@@ -109,7 +132,7 @@ def read_quota(executable):
         except subprocess.TimeoutExpired as exc:
             raise AntigravityNetworkError("Antigravity quota query timed out.") from exc
         if result.returncode:
-            if NETWORK_FAILURE.search(result.stderr) or NETWORK_FAILURE.search(result.stdout):
+            if _is_network_failure(result.stderr, result.stdout, log):
                 raise AntigravityNetworkError("Antigravity quota query failed due to a network error.")
             raise AntigravityError("Antigravity quota query failed. Check that agy 1.5.22 or newer is signed in to a Google subscription account.")
         if not (account_id := account_id_from_log(log)):
@@ -129,7 +152,7 @@ def poll_quota(executable, stopping):
 def wake_window(executable, expected_account, claim, stopping, ignore_conversation):
     settings = {"agentMode": "", "toolPermission": "strict", "useG1Credits": False,
                 "permissions": {"deny": [f"{action}(*)" for action in ("read_file", "write_file", "read_url", "execute_url", "download_url", "command", "unsandboxed", "mcp")]}}
-    with tempfile.TemporaryDirectory(prefix="monitor-agy-") as directory:
+    with tempfile.TemporaryDirectory(prefix="monitor-agy-", ignore_cleanup_errors=True) as directory:
         log = Path(directory) / "agy.log"
         with tempfile.TemporaryFile() as output, subprocess.Popen(
             [executable, "--log-file", str(log), "--input-format", "stream-json", "--output-format", "stream-json",
@@ -244,9 +267,20 @@ class AntigravityQuota:
                 visible_windows[label] = window
             checked_at = now_iso()
             if visible_windows:
+                from monitor_sampling import WINDOWS
                 from monitor_usage_sync import add_record_provenance
                 sample = {"checkedAt": checked_at, "accountSlotId": account, "accountLabel": self.map_account(account)[1], "windows": visible_windows}
                 self.store.record_quota(add_record_provenance("quota", sample, self.store.machine_id, account))
+                point = self.store.quota_preprocessor.observations.get(account, {})
+                with self.store.index.transaction() as db:
+                    state = self.store.index.get(db, f"samplingState:local:{account}", {"windows": {}})
+                for name, (label, _) in WINDOWS.items():
+                    if (label in visible_windows and visible_windows[label].get("usedPercent") is not None
+                            and not point.get(name, {}).get("accepted", True) and name in state.get("windows", {})):
+                        visible_windows[label] = visible_windows[label] | {
+                            "usedPercent": state["windows"][name]["raw"],
+                            "resetAt": state["windows"][name]["resetAt"],
+                        }
             profile.update(checkedAt=checked_at, windows=visible_windows, pendingResets=pending)
             self.error = None
             self.save()

@@ -54,12 +54,30 @@ class CanonicalSamplingTests(unittest.TestCase):
             self.assertTrue(all("continuous" not in w for w in self.windows(view)))
         self.assertEqual(self.store.buffer_status()["pendingRecords"], 3)
 
-    def test_falling_chain_discards_superseded_points_and_keeps_increasing_pair(self):
-        for minute, value in enumerate((40, 20, 19, 18, 21)):
+    def test_falling_chain_preserves_intermediate_points_on_confirmation(self):
+        for minute, value in enumerate((40, 20, 19, 21)):
             self.store.record_quota(reading(minute, value))
-        self.assertEqual([w["usedPercent"] for w in self.windows()], [40, 18, 21])
-        self.assertEqual([w["firstAt"] for w in self.windows()], [1893510000, 1893510180, 1893510240])
-        self.assertEqual(self.store.buffer_status()["pendingRecords"], 3)
+        self.assertEqual([w["usedPercent"] for w in self.windows()], [40, 20, 19, 21])
+        self.assertEqual([w["firstAt"] for w in self.windows()], [1893510000, 1893510060, 1893510120, 1893510180])
+        self.assertEqual(self.store.buffer_status()["pendingRecords"], 4)
+
+    def test_falling_chain_force_settles_at_max_pending_samples(self):
+        for minute, value in enumerate((40, 20, 19)):
+            self.store.record_quota(reading(minute, value))
+        self.assertEqual([w["usedPercent"] for w in self.windows()], [40])
+        self.store.record_quota(reading(3, 18))
+        for view in ("local", "merged"):
+            self.assertEqual([(w["usedPercent"], w["firstAt"]) for w in self.windows(view)],
+                [(40, 1893510000), (20, 1893510060), (19, 1893510120), (18, 1893510180)])
+        self.assertEqual(self.store.buffer_status()["pendingRecords"], 4)
+        for minute, value in ((4, 17), (5, 16)):
+            self.store.record_quota(reading(minute, value))
+        self.assertEqual([w["usedPercent"] for w in self.windows()], [40, 20, 19, 18])
+        self.store.record_quota(reading(6, 18))
+        self.assertEqual([w["usedPercent"] for w in self.windows()], [40, 20, 19, 18])
+        for minute, value in ((7, 17), (8, 16), (9, 15)):
+            self.store.record_quota(reading(minute, value))
+        self.assertEqual([w["usedPercent"] for w in self.windows()], [40, 20, 19, 18, 17, 16, 15])
 
     def test_any_reset_change_accepts_drop_and_discards_pending_without_zero_point(self):
         for reset in (1893520700, 1893528120, None):
@@ -246,6 +264,20 @@ class CanonicalSamplingTests(unittest.TestCase):
         self.assertTrue(quota["windows"]["5h"]["unavailable"])
         self.assertEqual(quota["windows"]["7d"]["values"]["used_percent"], 11)
         self.assertIn("reset_at", quota["errors"][0])
+
+    def test_transient_dip_followed_by_recovery_discards_pending_without_buffering(self):
+        for minute, value in enumerate((40, 20, 40)):
+            self.store.record_quota(reading(minute, value))
+        for view in ("local", "merged"):
+            self.assertEqual([(w["usedPercent"], w["firstAt"], w["lastAt"]) for w in self.windows(view)],
+                [(40, 1893510000, 1893510120)])
+        self.assertEqual(self.store.buffer_status()["pendingRecords"], 2)
+        for minute, value in enumerate((40, 20, 19, 45)):
+            self.store.record_quota(reading(minute, value, account="v3:rebound"))
+        for view in ("local", "merged"):
+            self.assertEqual([(w["usedPercent"], w["firstAt"]) for w in self.windows(view, account="v3:rebound")],
+                [(40, 1893510000), (45, 1893510180)])
+        self.assertEqual(self.store.buffer_status()["pendingRecords"], 4)
 
 
 if __name__ == "__main__":

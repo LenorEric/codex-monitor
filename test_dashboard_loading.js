@@ -787,3 +787,55 @@ test('extension keeps state-only subscription snapshots out of dashboard replay'
  sockets[0].callbacks.message(Buffer.from(JSON.stringify({type:'state',epoch:'e',cursors:{state:1},data:{}})));
  assert.equal(context.forwarded,0);
 });
+
+test('Gemini display smoothing shaves <=6% drops within 15m and preserves reset/Codex boundaries',()=>{
+ const h=harness();
+ const gem='v3:antigravity:test', codex='v3:codex';
+ const mk=(account,rows)=>({
+  epoch:'e',models:[],cursors:{state:0,local:0,merged:0},state:{accounts:{items:[]}},
+  accounts:[{id:account,label:account,
+   local:{quota:{},tokens:[],legacy:[],'usage:5h':rows,'usage:7d':[],'chart:5h':[],'chart:7d':[]},
+   merged:{quota:{},tokens:[],legacy:[],'usage:5h':rows,'usage:7d':[],'chart:5h':[],'chart:7d':[]}}]
+ });
+ // 1) Single drop within 15m (40 -> 41 -> 40.2 -> 42) + outside 15m (t=3000: 45 -> t=4200: 43)
+ h.context.fx1=mk(gem,[
+  ['r0',0,0,40,1,1],['r1',300,300,41,1,0],['r2',600,600,40.2,1,0],['r3',900,900,42,1,0],
+  ['r4',3000,3000,45,1,0],['r5',4200,4200,43,1,0]
+ ]);
+ h.run('acceptBulk(fx1)');
+ assert.deepEqual(
+  JSON.parse(h.run('JSON.stringify(payload.quotaPoints.map(p=>p.fiveHour.continuous))')),
+  [40, 40.2, 40.2, 42, 45, 43]
+ );
+ assert.equal(h.run('usageTimeAccountTotal(payload.quotaPoints,p=>p.fiveHour.continuous).toFixed(1)'), '5.0');
+
+ // 2) Consecutive drops (50 -> 48 -> 45 -> 42 within 15m) clamp each point to max(futureMin, orig - 6)
+ h.context.fx2=mk(gem,[
+  ['c0',0,0,50,1,1],['c1',300,300,48,1,0],['c2',600,600,45,1,0],['c3',900,900,42,1,0]
+ ]);
+ h.run('acceptBulk(fx2)');
+ assert.deepEqual(
+  JSON.parse(h.run('JSON.stringify(payload.quotaPoints.map(p=>p.fiveHour.continuous))')),
+  [44, 42, 42, 42]
+ );
+
+ // 3) Boundaries (0% reset, breakBefore, >6% cliff) never shave across windows
+ h.context.fx3=mk(gem,[
+  ['b0',0,0,50,1,1],['b1',300,300,0,1,0],
+  ['b2',600,600,30,1,1],['b3',900,900,28,1,1],
+  ['b4',1200,1200,60,1,0],['b5',1500,1500,50,1,0]
+ ]);
+ h.run('acceptBulk(fx3)');
+ assert.deepEqual(
+  JSON.parse(h.run('JSON.stringify(payload.quotaPoints.map(p=>p.fiveHour.continuous))')),
+  [50, 0, 30, 28, 60, 50]
+ );
+
+ // 4) Non-Gemini accounts (e.g. Codex) are never smoothed
+ h.context.fx4=mk(codex,[['o0',0,0,40,1,1],['o1',300,300,41,1,0],['o2',600,600,40.2,1,0]]);
+ h.run('acceptBulk(fx4)');
+ assert.deepEqual(
+  JSON.parse(h.run('JSON.stringify(payload.quotaPoints.map(p=>p.fiveHour.continuous))')),
+  [40, 41, 40.2]
+ );
+});

@@ -736,14 +736,42 @@ function tokenModelValues(values){
   }
   return byModel;
 }
+const GEMINI_DROP_SMOOTH_WINDOW_SECONDS=15*60, GEMINI_DROP_SMOOTH_MAX_DELTA=6;
+function smoothGeminiUsagePoints(points,label){
+  let segStart=0;
+  const smoothSegment=(start,end)=>{
+    const deque=[];
+    let head=0;
+    for(let j=end-1;j>=start;j--){
+      const cell=points[j][label], orig=cell.raw, tj=points[j].timestamp;
+      while(deque.length>head&&points[deque[deque.length-1]][label].raw>=orig)deque.pop();
+      deque.push(j);
+      while(points[deque[head]].timestamp-tj>GEMINI_DROP_SMOOTH_WINDOW_SECONDS)head++;
+      const futureMin=points[deque[head]][label].raw;
+      if(futureMin<orig)cell.continuous=Math.max(futureMin,orig-GEMINI_DROP_SMOOTH_MAX_DELTA);
+    }
+  };
+  for(let i=0;i<=points.length;i++){
+    const cur=i<points.length?points[i][label]?.raw:null;
+    const prev=i>segStart?points[i-1][label]?.raw:null;
+    const split=i===points.length||!Number.isFinite(cur)||cur===0||points[i].breakBefore||(Number.isFinite(prev)&&prev-cur>GEMINI_DROP_SMOOTH_MAX_DELTA);
+    if(split){
+      if(i>segStart+1)smoothSegment(segStart,i);
+      segStart=Number.isFinite(cur)?i:i+1;
+    }
+  }
+}
 function accountFrame(account,state){
   if(state.frame)return state.frame;
-  const frame={quotaPoints:[],tokenSessions:[],costTime:[],costUsage:{fiveHour:[],sevenDay:[]}};
+  const frame={quotaPoints:[],tokenSessions:[],costTime:[],costUsage:{fiveHour:[],sevenDay:[]}}, isGemini=String(account).startsWith("v3:antigravity:");
   for(const [window,label] of [["5h","fiveHour"],["7d","sevenDay"]]){
+    const windowPoints=[];
     for(const [id,first,last,percent,multiplier,flags] of state["usage:"+window].values()){
-      for(const timestamp of first===last?[first]:[first,last])frame.quotaPoints.push({_key:`${window}:${id}:${timestamp}`,timestamp,usageAccountId:account,resetWindow:label,runId:id,breakBefore:timestamp===first?Boolean(flags&1):false,
+      for(const timestamp of first===last?[first]:[first,last])windowPoints.push({_key:`${window}:${id}:${timestamp}`,timestamp,usageAccountId:account,resetWindow:label,runId:id,breakBefore:timestamp===first?Boolean(flags&1):false,
         fiveHour:{raw:null,continuous:null},sevenDay:{raw:null,continuous:null},[label]:{raw:percent,continuous:percent,multiplier},...(first<last&&timestamp===last?{compactedFrom:first}:{})});
     }
+    if(isGemini&&windowPoints.length>1){windowPoints.sort(compareQuotaPoints);smoothGeminiUsagePoints(windowPoints,label)}
+    frame.quotaPoints.push(...windowPoints);
     for(const [id,start,end,stamp,multiplier,delta,models] of state["chart:"+window].values()){
       const costs=Object.fromEntries(models.map(([model,cost])=>[model,cost/1e8])), usage=Object.fromEntries(models.map(([model,cost,amount])=>[model,amount])),total=models.reduce((sum,row)=>sum+row[1],0)/1e8;
       frame.costUsage[label].push({_key:id,timestamp:stamp,startedAt:start,endedAt:end,usageAccountId:account,planMultiplier:multiplier,deltaPercent:delta,costByModelUsd:costs,usageByModel:usage,totalCostUsd:total,costPer100PercentUsd:delta?total/delta*100:null});

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import monitor_refresh_prompts
-from monitor_antigravity import ACCOUNT_PREFIX, UNSTARTED_RESET_AGE_SECONDS, AntigravityQuota, account_id_from_log, quota_windows, reset_needs_start, wake_window
+from monitor_antigravity import ACCOUNT_PREFIX, UNSTARTED_RESET_AGE_SECONDS, AntigravityError, AntigravityNetworkError, AntigravityQuota, account_id_from_log, quota_windows, read_quota, reset_needs_start, wake_window
 from monitor_canonical import CanonicalDataStore
 from monitor_dashboard import ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS, ANTIGRAVITY_POLL_INTERVAL_SECONDS
 from monitor_usage_sync import record_key, validate_sync_operation
@@ -132,7 +132,7 @@ class AntigravityTests(unittest.TestCase):
             restarted.refresh("agy", self.account, ready, stopped)
         self.assertEqual(wake.call_count, 3)
         self.assertEqual(restarted.data["profiles"][self.account]["refreshAttempts"], {})
-        self.assertEqual(ANTIGRAVITY_POLL_INTERVAL_SECONDS, 1350)
+        self.assertEqual(ANTIGRAVITY_POLL_INTERVAL_SECONDS, 900)
 
     def test_old_reset_timestamp_can_start_a_window_without_prior_observations(self):
         now = int(time.time())
@@ -178,7 +178,7 @@ class AntigravityTests(unittest.TestCase):
             for when, path in ((20, desktop), (82, cli), (100, internal), (400, desktop)):
                 if previous < when <= clock:
                     path.write_bytes(f"updated transcript at {when}\n".encode())
-            if clock > 1840:
+            if clock > 1390:
                 stopping.set()
 
         def read(_):
@@ -193,7 +193,7 @@ class AntigravityTests(unittest.TestCase):
                 mock.patch("monitor_antigravity.read_quota", side_effect=read), \
                 mock.patch.object(self.monitor, "accept"):
             self.monitor.run(stopping, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
-        self.assertEqual(polls, [0, 90, 180, 400, 490, 1840])
+        self.assertEqual(polls, [0, 90, 180, 400, 490, 1390])
 
     def test_network_failure_retries_then_uses_active_interval_until_recovery(self):
         now = int(time.time())
@@ -205,7 +205,7 @@ class AntigravityTests(unittest.TestCase):
         def wait(seconds):
             nonlocal clock
             clock += seconds
-            if clock > 1442:
+            if clock > 992:
                 stopping.set()
             return stopping.is_set()
 
@@ -228,5 +228,94 @@ class AntigravityTests(unittest.TestCase):
                 mock.patch("monitor_antigravity.account_id_from_log", return_value=self.account), \
                 mock.patch("monitor_antigravity.quota_windows", return_value={}):
             self.monitor.run(stopping, ANTIGRAVITY_POLL_INTERVAL_SECONDS, ACTIVE_ACCOUNT_POLL_INTERVAL_SECONDS)
-        self.assertEqual(attempts, [0, 1, 2, 92, 1442])
+        self.assertEqual(attempts, [0, 1, 2, 92, 992])
         self.assertIsNone(self.monitor.error)
+
+    def test_accept_keeps_last_accepted_value_until_drop_is_confirmed_or_discarded(self):
+        from datetime import datetime, timezone
+        base = 1797150000
+        reset = base + 3600
+        stamps = [datetime.fromtimestamp(base + i * 90, timezone.utc).isoformat() for i in range(6)]
+        with mock.patch("monitor_antigravity.now_iso", side_effect=stamps):
+            self.monitor.accept(self.account, {"5h": {"usedPercent": 50, "resetAt": reset, "plan": "unknown"}}, base)
+            self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 50)
+            self.monitor.accept(self.account, {"5h": {"usedPercent": 49, "resetAt": reset, "plan": "unknown"}}, base + 90)
+            self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 50)
+            self.monitor.accept(self.account, {"5h": {"usedPercent": 51, "resetAt": reset, "plan": "unknown"}}, base + 180)
+            self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 51)
+            self.monitor.accept(self.account, {"5h": {"usedPercent": 49, "resetAt": reset, "plan": "unknown"}}, base + 270)
+            self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 51)
+            self.monitor.accept(self.account, {"5h": {"usedPercent": 49, "resetAt": reset, "plan": "unknown"}}, base + 360)
+            self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 49)
+        local, _ = self.store.datasets()
+        self.assertEqual([row["windows"]["5h"]["usedPercent"] for row in local], [50, 51, 49])
+
+    def test_temp_directory_ignores_cleanup_errors(self):
+        with mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)) as temp_dir, \
+                mock.patch("monitor_antigravity.subprocess.run", return_value=subprocess.CompletedProcess(["agy"], 0, b"{}", b"")), \
+                mock.patch("monitor_antigravity.account_id_from_log", return_value=self.account), \
+                mock.patch("monitor_antigravity.quota_windows", return_value={}):
+            read_quota("agy")
+        self.assertEqual(temp_dir.call_args.kwargs, {"prefix": "monitor-agy-", "ignore_cleanup_errors": True})
+
+        proc = mock.MagicMock()
+        proc.__enter__.return_value = proc
+        proc.poll.side_effect = [None, 0]
+        proc.wait.return_value = 0
+
+        def start(_, **kwargs):
+            kwargs["stdout"].write(b'{"event":"result","result":{"status":"SUCCESS"}}\n')
+            return proc
+
+        with mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)) as temp_dir, \
+                mock.patch("monitor_antigravity.subprocess.Popen", side_effect=start), \
+                mock.patch("monitor_antigravity.account_id_from_log", return_value=self.account), \
+                mock.patch("monitor_antigravity.next_refresh_prompt", return_value="ping"):
+            self.assertTrue(wake_window("agy", self.account, lambda: True, threading.Event(), lambda _: None))
+        self.assertEqual(temp_dir.call_args.kwargs, {"prefix": "monitor-agy-", "ignore_cleanup_errors": True})
+
+    def test_network_failure_detection_covers_proxy_tls_and_log_without_false_positives(self):
+        for stderr in (
+            b"proxyconnect tcp: tls: unexpected EOF",
+            b"wsarecv: An existing connection was forcibly closed by the remote host.",
+        ):
+            with mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)), \
+                    mock.patch("monitor_antigravity.subprocess.run", return_value=subprocess.CompletedProcess(["agy"], 1, b"", stderr)):
+                with self.assertRaises(AntigravityNetworkError):
+                    read_quota("agy")
+
+        for log_content in (
+            b"E1214 14:56:44.000 client.go:1] rpc error: code = Unavailable desc = transport is closing\n",
+            b"E1214 14:56:44.000 http.go:2] dial tcp 127.0.0.1:8970: connectex: connection refused\n",
+        ):
+            log_path = self.root / "agy.log"
+            log_path.write_bytes(log_content)
+            with mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)), \
+                    mock.patch("monitor_antigravity.subprocess.run", return_value=subprocess.CompletedProcess(["agy"], 1, b"", b"Error: query failed")):
+                with self.assertRaises(AntigravityNetworkError):
+                    read_quota("agy")
+
+        (self.root / "agy.log").write_bytes(
+            b"W1214 14:56:44.000 store.go:34] Terminal sandbox unavailable\n"
+            b"E1214 14:56:44.000 server.go:2390] Failed to load MCP config: context canceled\n"
+            b"E1214 14:56:44.000 errorreport.go:287] You are not logged into Antigravity.\n"
+        )
+        with mock.patch("monitor_antigravity.tempfile.TemporaryDirectory", return_value=nullcontext(self.root)), \
+                mock.patch("monitor_antigravity.subprocess.run", return_value=subprocess.CompletedProcess(["agy"], 1, b"", b"Error: not authenticated")):
+            with self.assertRaises(AntigravityError) as ctx:
+                read_quota("agy")
+            self.assertNotIsInstance(ctx.exception, AntigravityNetworkError)
+
+    def test_accept_force_settles_and_updates_snapshot_after_three_consecutive_drops(self):
+        from datetime import datetime, timezone
+        base = 1797150000
+        reset = base + 3600
+        stamps = [datetime.fromtimestamp(base + i * 900, timezone.utc).isoformat() for i in range(4)]
+        with mock.patch("monitor_antigravity.now_iso", side_effect=stamps):
+            for index, percent in enumerate((50, 49, 48)):
+                self.monitor.accept(self.account, {"5h": {"usedPercent": percent, "resetAt": reset, "plan": "unknown"}}, base + index * 900)
+                self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 50)
+            self.monitor.accept(self.account, {"5h": {"usedPercent": 47, "resetAt": reset, "plan": "unknown"}}, base + 2700)
+            self.assertEqual(self.monitor.snapshot()["accounts"][0]["windows"]["5h"]["usedPercent"], 47)
+        local, _ = self.store.datasets()
+        self.assertEqual([row["windows"]["5h"]["usedPercent"] for row in local], [50, 49, 48, 47])
