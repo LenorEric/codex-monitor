@@ -275,7 +275,7 @@ class SkillManager:
             for path in root.iterdir():
                 if path.name.startswith(".") or _is_link(path) or not (path / "SKILL.md").is_file():
                     continue
-                if path.name in self.state["skills"] and (app == "agents" or self._legacy_kind(path.name, app)):
+                if path.name in self.state["skills"]:
                     continue
                 item = found.setdefault(path.name, {"name": path.name, "sources": []})
                 item["sources"].append(app)
@@ -402,6 +402,10 @@ class SkillManager:
         return {"results": results, **self.status()}
 
     @_locked
+    def inventory(self, refresh_scan=False) -> tuple[dict, list[dict]]:
+        return self.status(), self.scan(refresh=refresh_scan)
+
+    @_locked
     def set_shared(self, name: str, shared: bool) -> dict:
         name = _safe_name(name)
         if name not in self._installed_names():
@@ -409,6 +413,8 @@ class SkillManager:
         state = deepcopy(self.state)
         record = state["skills"][name]
         shared = bool(shared)
+        if record.get("pendingUnmanage"):
+            raise SkillError("Retry Unmanage before changing sharing for this skill", 409)
         changed = bool(record["shared"]) != shared
         if changed:
             record["shared"] = shared
@@ -420,17 +426,46 @@ class SkillManager:
         return {"name": name, "shared": shared, "changed": changed, **self.status()}
 
     @_locked
-    def unmanage(self, name: str) -> dict:
+    def unmanage_local(self, name: str) -> dict | None:
+        name = _safe_name(name)
+        record = self.state["skills"].get(name)
+        if record is None:
+            raise SkillError(f"Managed skill not found: {name}", 404)
+        return None if record["shared"] else self.unmanage(name)
+
+    @_locked
+    def prepare_shared_unmanage(self, name: str) -> tuple[str, bytes]:
+        name = _safe_name(name)
+        state = deepcopy(self.state)
+        record = state["skills"].get(name)
+        if not record or not record["shared"]:
+            raise SkillError("The skill is no longer shared", 409)
+        if not record.get("pendingUnmanage"):
+            record["pendingUnmanage"] = {"id": uuid.uuid4().hex, "deletedAt": _timestamp()}
+            self._commit({}, state)
+        deletion = record["pendingUnmanage"]
+        rows = self._merge_deletions({name: state["deletions"].get(name, [])}, {name: [deletion]})
+        return deletion["id"], self._build_snapshot({}, {}, rows, {})
+
+    @_locked
+    def unmanage(self, name: str, verified_deletions: list[dict] | None = None) -> dict:
         name = _safe_name(name)
         if name not in self.state["skills"]:
             raise SkillError(f"Managed skill not found: {name}", 404)
         state = deepcopy(self.state)
-        if state["skills"].pop(name)["shared"]:
-            state["deletions"].setdefault(name, []).append({"id": uuid.uuid4().hex, "deletedAt": _timestamp()})
+        record = state["skills"].pop(name)
+        if record["shared"]:
+            pending = record.get("pendingUnmanage", {}).get("id")
+            if not pending or not verified_deletions or all(row["id"] != pending for row in verified_deletions):
+                raise SkillError("The current WebDAV deletion has not been verified", 409)
+            state["deletions"] = self._merge_deletions(state["deletions"], {name: verified_deletions})
         state.setdefault("inactiveBackups", {})[name] = True
         self._commit({}, state)
         self._errors.pop(name, None)
-        return {"name": name, "unmanaged": True, **self.status()}
+        return {"name": name, "unmanaged": True}
+
+    def _pending_unmanage_names(self) -> set[str]:
+        return {name for name, record in self.state["skills"].items() if record.get("pendingUnmanage")}
 
     @_locked
     def reconcile(self) -> list[dict]:
@@ -506,8 +541,10 @@ class SkillManager:
     def status(self) -> dict:
         installed = self._installed_names()
         names = installed | self.state["skills"].keys() | self._errors.keys()
+        pending = self._pending_unmanage_names()
         return {"version": 1, "privatePath": str(self.backup_root), "items": [
             {"name": name, "installed": name in installed, "shared": bool(self.state["skills"].get(name, {}).get("shared")),
+             "unmanagePending": name in pending,
              "errors": {"skill": self._errors.get(name, "Installed managed skill is missing or invalid")} if name in self._errors or name not in installed else {}}
             for name in sorted(names, key=str.lower)]}
 
@@ -525,7 +562,7 @@ class SkillManager:
     @_locked
     def skill_snapshots(self, names: set[str] | None = None) -> dict[str, bytes]:
         current = {item["name"] for item in self.status()["items"] if item["shared"] and item["installed"]}
-        available = current | set(self.state["deletions"])
+        available = (current | self.state["deletions"].keys()) - self._pending_unmanage_names()
         if names is not None:
             available &= names
         snapshots = {}
@@ -576,7 +613,7 @@ class SkillManager:
     @_locked
     def content_hashes(self, names: set[str] | None = None) -> dict[str, str]:
         current = {item["name"] for item in self.status()["items"] if item["shared"] and item["installed"]}
-        available = current | set(self.state["deletions"])
+        available = (current | self.state["deletions"].keys()) - self._pending_unmanage_names()
         if names is not None:
             available &= names
         hashes = {}
@@ -715,11 +752,12 @@ class SkillManager:
         manifest, files = self.inspect_snapshot(data)
         local = {name: self._tree_manifest_cached(self.skills_root / name) for name in self._installed_names()}
         state = deepcopy(self.state)
-        local_only = {name for name in local if not state["skills"][name]["shared"]}
+        pending = self._pending_unmanage_names()
+        local_only = {name for name in local if not state["skills"][name]["shared"]} | pending
         state["deletions"] = self._merge_deletions(state["deletions"], manifest.get("deletions", {}))
         remote_cleared = manifest.get("clearedDeletions", {})
         deletions = sorted(name for name in local if name not in local_only and self._active_deletion_ids(state["deletions"], name) - set(state["skills"][name].get("clearedDeletions", [])) - set(remote_cleared.get(name, [])))
-        additions = sorted(name for name in files.keys() - local.keys() if not self._active_deletion_ids(state["deletions"], name) - set(remote_cleared.get(name, [])))
+        additions = sorted(name for name in files.keys() - local.keys() - pending if not self._active_deletion_ids(state["deletions"], name) - set(remote_cleared.get(name, [])))
         updates = sorted(name for name in files.keys() & local.keys() if name not in local_only and name not in deletions and manifest["skills"][name] != local[name])
         for name in additions + updates:
             if remote_cleared.get(name):
@@ -737,6 +775,7 @@ class SkillManager:
         safety_path.write_bytes(self.snapshot())
         installed = self._installed_names()
         shared = {name for name in installed if self.state["skills"][name]["shared"]}
-        local_only = installed - shared
-        self._apply_cloud_changes(files, sorted(files.keys() - local_only), sorted(shared - files.keys()), deepcopy(self.state))
-        return {"restored": sorted(files), "safetyBackup": str(safety_path), "projectionErrors": []}
+        pending = self._pending_unmanage_names()
+        replacements = sorted(files.keys() - (installed - shared) - pending)
+        self._apply_cloud_changes(files, replacements, sorted(shared - files.keys() - pending), deepcopy(self.state))
+        return {"restored": sorted(files.keys() - pending), "safetyBackup": str(safety_path), "projectionErrors": []}

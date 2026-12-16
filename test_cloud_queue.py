@@ -212,6 +212,23 @@ class CloudQueueIntegrationTests(unittest.TestCase):
             self.assertEqual(self.wait_id(accepted["operationId"])["status"], "cancelled")
         execute.assert_not_called()
 
+    def test_cancelled_shared_unmanage_keeps_skill_managed(self):
+        skills = self.cloud.skills
+        source = skills.skills_root / "alpha"
+        source.mkdir()
+        (source / "SKILL.md").write_text("alpha", encoding="utf-8")
+        skills.manage(["alpha"])
+        skills.set_shared("alpha", True)
+        release = self.block()
+        accepted = monitor_dashboard.enqueue_management_action(self.state, None, "/api/manage/skills/unmanage", {"name": "alpha"})
+        self.assertTrue(skills.status()["items"][0]["shared"])
+        self.assertIsNone(skills.unmanage_local("alpha"))
+        self.cloud.operation_queue.cancel(accepted["operationId"])
+        release.set()
+        self.assertEqual(self.wait_id(accepted["operationId"])["status"], "cancelled")
+        self.assertFalse(skills.status()["items"][0]["unmanagePending"])
+        self.assertEqual(skills.scan(), [])
+
     def test_missing_skill_is_skipped_before_mutation(self):
         with mock.patch.object(self.cloud, "unmanage_skill") as execute:
             accepted = monitor_dashboard.enqueue_management_action(self.state, None, "/api/manage/skills/unmanage", {"name": "missing"})

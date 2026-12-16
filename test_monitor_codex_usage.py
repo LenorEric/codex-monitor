@@ -187,6 +187,12 @@ class MonitorCodexUsageTests(unittest.TestCase):
         manager.state["skills"][name] = {"shared": True, "installed": True}
         return manager.skills_root / name
 
+    @staticmethod
+    def complete_shared_unmanage(skills, name):
+        _, package = skills.prepare_shared_unmanage(name)
+        manifest, _ = skills.inspect_snapshot(package)
+        return skills.unmanage(name, manifest["deletions"][name])
+
     def account_auth(self, account_id: str, refresh_token: str, **extra) -> dict:
         return {"auth_mode": "chatgpt", "tokens": {"account_id": account_id, "access_token": f"access-{account_id}", "id_token": f"id-{account_id}", "refresh_token": refresh_token}, **extra}
 
@@ -3107,9 +3113,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
             ],
         )
         state = SimpleNamespace(
-            accounts=accounts, cloud=cloud, skills=SimpleNamespace(status=lambda: {"items": []}, scan=lambda _refresh: []),
+            accounts=accounts, cloud=cloud, skills=SimpleNamespace(inventory=lambda _refresh: ({"items": []}, [])),
             device_auth=SimpleNamespace(status=lambda: None), sync_device_auth=lambda _accounts=None: None,
-            skill_scan_snapshot=[], skill_scan_at=0.0,
         )
 
         payload = monitor_dashboard.management_payload(state)
@@ -3140,11 +3145,11 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_management_payload_exposes_only_non_sensitive_status_fields(self):
         state = SimpleNamespace(
-            skills=SimpleNamespace(status=lambda: {"version": 1, "privatePath": "C:/private", "items": [{"name": "alpha", "assignments": {"codex": True}, "projections": {"codex": {"state": "linked", "target": "C:/private/alpha"}}, "errors": {}}]}, scan=lambda _refresh: []),
+            skills=SimpleNamespace(inventory=lambda _refresh: ({"version": 1, "privatePath": "C:/private", "items": [{"name": "alpha", "errors": {}}]}, [])),
             cloud=SimpleNamespace(usage_account_id=lambda slot: slot, config=lambda: {"server": {"host": "127.0.0.1"}}, editable_config=lambda: {"server": {"host": "127.0.0.1"}, "webdav": {"enabled": True, "baseUrl": "https://private.example.test", "username": "private-user", "remoteRoot": "private-root"}, "secretsConfigured": {"password": True, "encryptionPassphrase": True, "controlPassword": True}}, redacted_status=lambda: {"configPath": "C:/private/config.json", "webdav": {"enabled": True, "baseUrl": "https://private.example.test", "username": "private-user"}, "secretsConfigured": {"password": True}, "autoSync": {}}, cached_remote_accounts=lambda: [{"accountKey": "opaque-key", "accountId": "acct-secret", "email": "private@example.test", "label": "Cloud A", "revisionId": "revision-secret"}]),
             accounts=SimpleNamespace(status=lambda: {"activeAccountId": "local-a", "awaitingLogin": False, "items": [{"id": "local-a", "label": "Account A", "email": "private@example.test", "ready": True, "active": True, "accountKey": "opaque-key"}]}, attribution_timeline=lambda: [], api_identity_ids=lambda: {}, config_editor_payload=lambda: {}, cloud_account_keys=lambda: {"opaque-key"}),
             device_auth=SimpleNamespace(status=lambda: None), sync_device_auth=lambda _accounts=None: None,
-            skill_scan_snapshot=[], skill_scan_at=0.0, projection_errors=[],
+            projection_errors=[],
         )
 
         serialized = json.dumps(monitor_dashboard.management_payload(state))
@@ -3199,7 +3204,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             self.assertEqual(backup.read_text(encoding="utf-8"), "new contents")
             self.assertEqual(manager.skill_snapshots(), {})
             manager.set_shared("demo", True)
-            manager.unmanage("demo")
+            self.complete_shared_unmanage(manager, "demo")
             manager.reconcile()
             self.assertTrue(installed.is_dir())
             self.assertTrue(backup.is_file())
@@ -3345,7 +3350,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             manager.manage(["demo"])
 
             manager.set_shared("demo", True)
-            manager.unmanage("demo")
+            self.complete_shared_unmanage(manager, "demo")
 
             manifest, _ = manager.inspect_snapshot(manager.snapshot())
             self.assertNotIn("demo", manifest["skills"])
@@ -3364,7 +3369,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("remote", encoding="utf-8")
-            remote.unmanage("demo")
+            self.complete_shared_unmanage(remote, "demo")
 
             result = stale.merge(remote.snapshot())
 
@@ -3380,7 +3385,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             local_skill = self.managed_skill_path(local, "demo")
             local_skill.mkdir(parents=True)
             (local_skill / "SKILL.md").write_text("local", encoding="utf-8")
-            local.unmanage("demo")
+            self.complete_shared_unmanage(local, "demo")
             remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
             remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
@@ -3402,7 +3407,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("remote", encoding="utf-8")
-            remote.unmanage("demo")
+            self.complete_shared_unmanage(remote, "demo")
 
             merged, added, updated, deleted = stale.snapshot_merged_with_remote(remote.snapshot(), stale.snapshot())
 
@@ -3411,18 +3416,79 @@ class MonitorCodexUsageTests(unittest.TestCase):
             self.assertEqual((added, updated, deleted), ([], [], []))
             self.assertEqual(manifest["deletions"], remote.state["deletions"])
 
-    def test_cloud_unmanage_immediately_uploads_skill_tombstone(self):
+    def test_shared_unmanage_requires_verified_webdav_delete_and_reuses_intent(self):
         with self.account_directory() as directory:
-            skills = mock.Mock()
-            skills.unmanage.return_value = {"name": "demo", "unmanaged": True}
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            installed = skills.skills_root / "demo"
+            installed.mkdir()
+            (installed / "SKILL.md").write_text("demo", encoding="utf-8")
+            skills.manage(["demo"])
+            skills.set_shared("demo", True)
+            backup = skills.backup_root / "demo"
             cloud = CloudManager(directory / "private", skills, None)
+            self.addCleanup(cloud.operation_queue.close)
+            self.assertIsNone(skills.unmanage_local("demo"))
+            with self.assertRaisesRegex(CloudError, "WebDAV is disabled"):
+                cloud.unmanage_skill("demo")
+            self.assertTrue(skills.status()["items"][0]["shared"])
+            cloud._config["webdav"]["enabled"] = True
 
-            with mock.patch.object(cloud, "upload_skills", return_value={"changed": True, "deleted": ["demo"]}) as upload:
+            package = skills.skill_snapshots()["demo"]
+            digest = skills.skill_package_hash(package)
+            pointer = "skills/current.enc"
+            stored = {pointer: json.dumps({"version": 2, "packages": {"demo": {"packageId": digest, "contentSha256": digest}}}).encode(),
+                      f"skills/packages/{digest}.enc": package}
+
+            def put(path, body, **_kwargs):
+                stored[path] = body
+                if path == pointer and lose_response:
+                    raise CloudError("Lost response after PUT")
+                return '"etag"'
+
+            lose_response = True
+            client = SimpleNamespace(ensure_directories=mock.Mock(), list=lambda _path: [], put=mock.Mock(side_effect=put),
+                                     get=mock.Mock(side_effect=lambda path: (stored[path], '"etag"')))
+            box = SimpleNamespace(encrypt=lambda _purpose, body: body, decrypt=lambda _purpose, body: body)
+            with mock.patch.object(cloud, "_connection", return_value=(client, box)):
+                with self.assertRaisesRegex(CloudError, "Lost response"):
+                    cloud.unmanage_skill("demo")
+                entry = json.loads(stored[pointer])["packages"]["demo"]
+                tombstone = stored[f"skills/packages/{entry['packageId']}.enc"]
+                verified_rows = skills.inspect_snapshot(tombstone)[0]["deletions"]["demo"]
+                self.assertEqual(verified_rows[0]["id"], skills.state["skills"]["demo"]["pendingUnmanage"]["id"])
+                self.assertEqual(skills.skill_snapshots(), {})
+                skills.merge(tombstone)
+                skills.restore(tombstone)
+                self.assertTrue(skills.status()["items"][0]["shared"])
+                self.assertEqual(skills.scan(), [])
+                lose_response = False
                 result = cloud.unmanage_skill("demo")
-
-            skills.unmanage.assert_called_once_with("demo")
-            upload.assert_called_once_with({"demo"})
             self.assertEqual(result["cloud"]["deleted"], ["demo"])
+            self.assertEqual(skills.state["deletions"]["demo"], verified_rows)
+            status, scan = skills.inventory()
+            self.assertEqual(status["items"], [])
+            self.assertEqual([(item["name"], item["sources"]) for item in scan], [("demo", ["agents"])])
+            self.assertTrue((installed / "SKILL.md").is_file())
+            self.assertTrue((backup / "SKILL.md").is_file())
+            self.assertEqual(sum(call.args[0] == pointer for call in client.put.call_args_list), 1)
+
+    def test_skill_inventory_is_current_after_partial_manage_and_local_unmanage(self):
+        with self.account_directory() as directory:
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            source = skills.paths["codex"] / "demo"
+            source.mkdir(parents=True)
+            (source / "SKILL.md").write_text("demo", encoding="utf-8")
+            self.assertEqual([item["name"] for item in skills.inventory()[1]], ["demo"])
+            with self.assertRaisesRegex(SkillError, "not found"):
+                skills.manage(["demo", "missing"])
+            status, scan = skills.inventory()
+            self.assertEqual([item["name"] for item in status["items"]], ["demo"])
+            self.assertEqual(scan, [])
+            self.assertTrue(skills.unmanage_local("demo")["unmanaged"])
+            status, scan = skills.inventory()
+            self.assertEqual(status["items"], [])
+            self.assertEqual([item["name"] for item in scan], ["demo"])
+            self.assertEqual(skills.state["deletions"], {})
 
     def test_skill_share_state_is_saved_and_queued_while_webdav_is_disabled(self):
         with self.account_directory() as directory:
@@ -4268,7 +4334,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("remote", encoding="utf-8")
-            remote.unmanage("demo")
+            self.complete_shared_unmanage(remote, "demo")
             tombstone = remote.skill_snapshots({"demo"})["demo"]
             package_id = remote.skill_package_hash(tombstone)
             pointer = {"version": 2, "packages": {"demo": {"packageId": package_id, "contentSha256": package_id, "updatedAt": "now"}}, "updatedAt": "now"}

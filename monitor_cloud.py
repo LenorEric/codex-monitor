@@ -546,8 +546,13 @@ class CloudManager:
         if method_name not in {"update_config", "reload_config", "test"}:
             self.ensure_no_pending_account_operation()
         if method_name in {"unmanage_skill", "set_skill_shared"}:
-            if body["name"] not in self.skills.state["skills"] or not (self.skills.skills_root / body["name"] / "SKILL.md").is_file():
+            record = self.skills.state["skills"].get(body["name"])
+            if record is None:
                 raise OperationSkipped("The skill is no longer managed")
+            if method_name == "unmanage_skill" and not record["shared"]:
+                raise OperationSkipped("The skill is no longer shared")
+            if method_name == "set_skill_shared" and not (self.skills.skills_root / body["name"] / "SKILL.md").is_file():
+                raise OperationSkipped("The managed skill is missing")
         if method_name in {"release_local_account", "share_local_account"}:
             with self.accounts.lock:
                 account = next((item for item in self.accounts.manifest["accounts"] if item["id"] == body["accountId"]), None)
@@ -1225,10 +1230,13 @@ class CloudManager:
 
     @_serialized_cloud_operation
     def upload_skills(self, names: set[str] | None = None, force: bool = False) -> dict:
+        result, _ = self._publish_skill_packages(self.skills.skill_snapshots(names), force=force)
+        return result
+
+    def _publish_skill_packages(self, local_packages: dict[str, bytes], *, force=False, verify_deletion: tuple[str, str] | None = None) -> tuple[dict, list[dict]]:
         client, box = self._connection(True)
         client.ensure_directories("skills/packages")
         existing_packages = self._encrypted_payloads(client, "skills/packages")
-        local_packages = self.skills.skill_snapshots(names)
         local_hashes = {}
         added, updated, deleted = [], [], []
         try:
@@ -1246,7 +1254,7 @@ class CloudManager:
             original_hash = self.skills.skill_package_hash(data)
             if previous and previous.get("contentSha256") != original_hash:
                 data = self.skills.snapshot_merged_with_remote(self._download_skill_package(client, box, name, previous), data)[0]
-                if self.skills.skill_package_hash(data) != original_hash:
+                if verify_deletion is None and self.skills.skill_package_hash(data) != original_hash:
                     self.skills.merge(data)
             local_hashes[name] = self.skills.skill_package_hash(data)
             unchanged = previous and previous.get("contentSha256") == local_hashes[name]
@@ -1262,29 +1270,38 @@ class CloudManager:
                     deleted.append(name)
                 package_changed = True
             packages[name] = self._upload_skill_package(client, box, data, local_hashes[name])
-        changed = package_changed
-        if not changed:
-            baseline = self._state.get("skills", {}).get("localSha256", {})
-            baseline = dict(baseline) if isinstance(baseline, dict) else {}
-            baseline.update(local_hashes)
-            index_id = remote_index.get("indexId") or hashlib.sha256(json.dumps(packages, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            self._state["skills"] = {"indexEtag": current_pointer_etag, "indexId": index_id, "localSha256": baseline, "updatedAt": remote_index.get("updatedAt")}
-            self._state["remote"]["skills"] = remote_index
-            self._save_state()
-            return {**self._state["skills"], "snapshotId": index_id, "changed": False, "added": [], "updated": [], "deleted": []}
-        updated_at = _timestamp()
-        index_id = hashlib.sha256(json.dumps(packages, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        pointer = box.encrypt("skills-pointer", json.dumps({"version": 2, "packages": packages, "updatedAt": updated_at}, separators=(",", ":")).encode())
-        pointer_etag = client.put("skills/current.enc", pointer, etag=current_pointer_etag)
-        self._cleanup_skill_packages(client, box, existing_packages, {item["packageId"] for item in packages.values()})
-        state = self._state
-        baseline = state.get("skills", {}).get("localSha256", {})
+        pointer_etag = current_pointer_etag
+        if package_changed:
+            updated_at = _timestamp()
+            pointer = box.encrypt("skills-pointer", json.dumps({"version": 2, "packages": packages, "updatedAt": updated_at}, separators=(",", ":")).encode())
+            pointer_etag = client.put("skills/current.enc", pointer, etag=current_pointer_etag)
+            index_id = hashlib.sha256(json.dumps(packages, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            remote_index = {"version": 2, "indexEtag": pointer_etag, "indexId": index_id, "packages": packages, "updatedAt": updated_at}
+        verified = []
+        if verify_deletion is not None:
+            name, deletion_id = verify_deletion
+            pointer_data, pointer_etag = client.get("skills/current.enc")
+            remote_index = self._parse_skill_pointer(box, pointer_data, pointer_etag)
+            entry = remote_index["packages"].get(name)
+            if entry is None:
+                raise CloudError("WebDAV skill deletion is missing from the published index", 409)
+            manifest, _ = self.skills.inspect_snapshot(self._download_skill_package(client, box, name, entry))
+            verified = manifest.get("deletions", {}).get(name, [])
+            if name in manifest["skills"] or all(row["id"] != deletion_id for row in verified):
+                raise CloudError("WebDAV did not confirm the skill deletion", 409)
+            local_hashes[name] = entry["contentSha256"]
+            deleted = [name]
+        if package_changed or verify_deletion is not None:
+            current = {item["packageId"] for item in remote_index["packages"].values()}
+            self._cleanup_skill_packages(client, box, existing_packages, current)
+        baseline = self._state.get("skills", {}).get("localSha256", {})
         baseline = dict(baseline) if isinstance(baseline, dict) else {}
         baseline.update(local_hashes)
-        state["skills"] = {"indexEtag": pointer_etag, "indexId": index_id, "localSha256": baseline, "updatedAt": updated_at}
-        state["remote"]["skills"] = {"version": 2, "indexEtag": pointer_etag, "indexId": index_id, "packages": packages, "updatedAt": updated_at}
+        index_id = remote_index.get("indexId") or hashlib.sha256(json.dumps(packages, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self._state["skills"] = {"indexEtag": pointer_etag, "indexId": index_id, "localSha256": baseline, "updatedAt": remote_index.get("updatedAt")}
+        self._state["remote"]["skills"] = remote_index
         self._save_state()
-        return {**state["skills"], "snapshotId": index_id, "changed": changed, "added": added, "updated": updated, "deleted": deleted}
+        return {**self._state["skills"], "snapshotId": index_id, "changed": package_changed, "added": added, "updated": updated, "deleted": deleted}, verified
 
     def _upload_skill_package(self, client: WebDavClient, box: CryptoBox, data: bytes, content_hash: str) -> dict:
         package_id = content_hash
@@ -1297,9 +1314,11 @@ class CloudManager:
 
     @_serialized_cloud_operation
     def unmanage_skill(self, name: str) -> dict:
-        result = self.skills.unmanage(name)
-        result["cloud"] = self._publish_skill_change(name)
-        return result
+        if not self.config()["webdav"].get("enabled"):
+            raise CloudError("WebDAV is disabled. The shared skill is still managed.", 409)
+        deletion_id, package = self.skills.prepare_shared_unmanage(name)
+        cloud, verified = self._publish_skill_packages({name: package}, verify_deletion=(name, deletion_id))
+        return {**self.skills.unmanage(name, verified), "cloud": cloud}
 
     @_serialized_cloud_operation
     def set_skill_shared(self, name: str, shared: bool) -> dict:

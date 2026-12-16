@@ -239,6 +239,7 @@ def dashboard_skill_status(status: dict) -> dict:
             "name": item.get("name"),
             "shared": bool(item.get("shared")),
             "installed": bool(item.get("installed")),
+            "unmanagePending": bool(item.get("unmanagePending")),
             "errors": {key: "Skill conflict or backup error" for key in (item.get("errors") or {})},
         } for item in status.get("items", [])],
     }
@@ -369,9 +370,6 @@ class UsageDashboardState:
             self.accounts.error = f"Cloud account recovery requires attention: {exc}"
         self.skills.reconcile()
         self.skills.status()
-        self.skill_scan_snapshot = []
-        self.skill_scan_requested = True
-        self.skill_scan_at = 0
         self.args.auth_lock = self.accounts.lock
         self.args.auth_refreshed_callback = self.sync_active_account_from_live
         self.args.account_attribution_callback = self.accounts.attribution_for_auth
@@ -1024,17 +1022,17 @@ class UsageDashboardState:
             self.cloud_maintenance_event.clear()
 
     def run_config_monitor(self) -> None:
+        next_skill_scan = 0
         while self.running:
             try:
                 self.accounts.sync_config_from_disk()
             except AccountError as exc:
                 self.accounts.error = f"config.toml update could not be recorded: {exc}"
-            if self.skill_scan_requested or time.monotonic() - self.skill_scan_at >= 60:
-                self.skill_scan_requested = False
+            if time.monotonic() >= next_skill_scan:
+                next_skill_scan = time.monotonic() + 60
                 try:
                     self.skills.refresh_backups()
-                    self.skill_scan_snapshot = self.skills.scan(refresh=True)
-                    self.skill_scan_at = time.monotonic()
+                    self.skills.scan(refresh=True)
                 except Exception as exc:
                     console_log(f"Background skill scan failed: {exc}", level="error")
             self.config_monitor_event.wait(5)
@@ -1249,9 +1247,6 @@ def enqueue_management_action(state, control_auth, path, body):
 
 
 def management_payload(state: UsageDashboardState, include_remote: bool = False, refresh_scan: bool = False) -> dict:
-    if refresh_scan and time.monotonic() - state.skill_scan_at >= 30:
-        state.skill_scan_requested = True
-        state.config_monitor_event.set()
     api_identity_ids = state.accounts.api_identity_ids()
     accounts = dashboard_accounts(state)
     state.sync_device_auth(accounts)
@@ -1259,8 +1254,6 @@ def management_payload(state: UsageDashboardState, include_remote: bool = False,
         "programVersion": getattr(state, "program_version", installed_version(Path(__file__).resolve().parent)),
         "server": state.cloud.config()["server"],
         "editableConfig": state.cloud.editable_config(),
-        "skills": dashboard_skill_status(state.skills.status()),
-        "scan": [{**{key: item.get(key) for key in ("name", "sources")}, **({"error": "Skill scan error"} if item.get("error") else {})} for item in state.skill_scan_snapshot],
         "cloud": dashboard_cloud_status(state.cloud.redacted_status()),
         "accounts": accounts,
         "deviceAuth": state.device_auth.status(),
@@ -1268,6 +1261,9 @@ def management_payload(state: UsageDashboardState, include_remote: bool = False,
     }
     if include_remote and payload["cloud"]["webdav"].get("enabled"):
         state.cloud.fetch(include_usage=False)
+    skills, scan = state.skills.inventory(refresh_scan)
+    payload["skills"] = dashboard_skill_status(skills)
+    payload["scan"] = [{**{key: item.get(key) for key in ("name", "sources")}, **({"error": "Skill scan error"} if item.get("error") else {})} for item in scan]
     remote_accounts = state.cloud.cached_remote_accounts()
     if hasattr(state, "antigravity"):
         with state.lock:
@@ -1493,6 +1489,13 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
                     if result["updated"]:
                         state.auto_updater.request_restart()
                     return
+                if path == "/api/manage/skills/unmanage":
+                    if not isinstance(body, dict) or not isinstance(body.get("name"), str) or not body["name"].strip():
+                        raise SkillError("Expected a skill name", 400)
+                    result = state.skills.unmanage_local(body["name"])
+                    if result is not None:
+                        self.send_json(200, result)
+                        return
                 if path in CLOUD_QUEUE_ACTIONS:
                     self.send_json(202, enqueue_management_action(state, control_auth, path, body))
                     return

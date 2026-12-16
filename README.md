@@ -174,7 +174,7 @@ API accounts use copy semantics:
 
 The backend scans `~/.agents/skills`, `CODEX_HOME/skills`, and `~/.gemini/config/skills` for directories containing `SKILL.md`.
 
-1. Open **Manage skills & accounts** and choose **Scan skills**.
+1. Open **Manage skills & accounts**. The monitor discovers unmanaged skills automatically.
 2. Select skills and choose **Manage selected**.
 3. Select **Shared** for skills that should synchronize through WebDAV.
 
@@ -214,7 +214,7 @@ Use **Test WebDAV** before Push. Jianguoyun/Nutstore users can use `https://dav.
 The sync root has one global cloud data contract in `data-contract.json`. Every operation claims the root’s `sync-lock.json` using a native file lock and an atomic ETag-based owner claim. Its `writing` flag becomes 1 before writes and returns to 0 before unlock; readers claim the same file for consistency. Folder locking is unnecessary, and infinite file locks are supported. Only cloud contract 5 is supported; older contracts are rejected without conversion, and newer versions block access until the local script is updated. Optimistic writes cannot bypass coordination; interrupted ownership requires explicit recovery. Update all participating clients. See [cloud contract and recovery details](cloud-data-contract.md).
 
 Manual and automatic WebDAV operations share a server-side queue and run one at a time. The management page shows a spinner and the running-plus-waiting count in the bottom-right corner. Click it to inspect operations or remove waiting work.
-Share/Unshare Skill and Unmanage apply their local changes when execution starts, so removing waiting work prevents those changes too. Each operation has one queued/start notification and one outcome notification, including skipped, cancelled, and partially completed work.
+Share and Unshare apply local changes when the queued operation starts. Unmanage is immediate for local-only skills. A shared skill stays managed until its queued WebDAV deletion is verified, and a failed deletion can be retried. Each operation has one queued/start notification and one outcome notification, including skipped, cancelled, and partially completed work.
 The queue survives page reloads and closed tabs, but waiting operations are discarded when the monitor stops. Targets and configuration are revalidated before execution. Identical adjacent sync requests and compatible automatic skill uploads can share work; other actions retain their order.
 
 Queued management POSTs return HTTP `202` with `operationId` and `sessionId`. Authenticated clients read progress and recent results from `GET /api/manage/cloud/queue` and remove waiting work with `POST /api/manage/cloud/queue/cancel` and an `operationId` JSON field.

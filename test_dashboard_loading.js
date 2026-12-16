@@ -7,6 +7,39 @@ const { performance } = require("node:perf_hooks");
 const script = fs.readFileSync(`${__dirname}/dashboard.html`, "utf8").match(/<script>([\s\S]*?)<\/script>/)[1].split("restoreSelections();setupControls();setupDataView();")[0];
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test("unmanaged skill descriptions label their checkboxes and selections survive refreshes", () => {
+    const management = fs.readFileSync(`${__dirname}/management.html`, "utf8");
+    const scan = { addEventListener(_type, listener) { this.change = listener; } };
+    const items = [{ name: "alpha", sources: ["agents"] }, { name: "broken", sources: ["codex"], error: "Invalid skill" }];
+    const context = vm.createContext({ scan, document: { getElementById: () => scan }, escapeHtml: String, items });
+    const start = management.indexOf('const scan=document.getElementById("scan");');
+    vm.runInContext(management.slice(start, management.indexOf("function render(){", start)) + "\nrenderUnmanagedSkills(items);", context);
+    assert.match(scan.innerHTML, /<label class="row"><input type="checkbox" data-scan="alpha" checked><span class="grow"><b>alpha/);
+    assert.match(scan.innerHTML, /data-scan="broken" disabled/);
+    scan.change({ target: { dataset: { scan: "alpha" }, checked: false } });
+    items.push({ name: "beta", sources: ["codex"] });
+    vm.runInContext("renderUnmanagedSkills(items);", context);
+    assert.doesNotMatch(scan.innerHTML, /data-scan="alpha" checked/);
+    assert.match(scan.innerHTML, /data-scan="beta" checked/);
+});
+
+test("post-operation status refresh waits for an earlier poll", async () => {
+    const management = fs.readFileSync(`${__dirname}/management.html`, "utf8");
+    const start = management.indexOf("function load(showError");
+    const requests = [];
+    const context = vm.createContext({ loading: null, refreshStatus: () => new Promise(resolve => requests.push(resolve)) });
+    vm.runInContext(management.slice(start, management.indexOf("async function refreshStatus", start)), context);
+    const old = vm.runInContext("load()", context);
+    const current = vm.runInContext("load(false,true)", context);
+    assert.equal(requests.length, 1);
+    requests[0]();
+    await old;
+    await flush();
+    assert.equal(requests.length, 2);
+    requests[1]();
+    await current;
+});
+
 test("usage and spending folds require the configured width savings", () => {
     const h = harness();
     h.run(`usageTimeFoldMetrics=ranges=>ranges.map(range=>({...range,width:10}));
