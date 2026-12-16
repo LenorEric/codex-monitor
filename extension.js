@@ -29,7 +29,6 @@ const MANAGEMENT_ACTION_ALLOWLIST = new Map([
     ["/api/manage/status?remote=1", { url: new URL("http://127.0.0.1:8765/api/manage/status?remote=1"), method: "GET" }],
     ["/api/manage/skills/manage", { url: new URL("http://127.0.0.1:8765/api/manage/skills/manage"), method: "POST" }],
     ["/api/manage/skills/unmanage", { url: new URL("http://127.0.0.1:8765/api/manage/skills/unmanage"), method: "POST" }],
-    ["/api/manage/skills/assign", { url: new URL("http://127.0.0.1:8765/api/manage/skills/assign"), method: "POST" }],
     ["/api/manage/skills/share", { url: new URL("http://127.0.0.1:8765/api/manage/skills/share"), method: "POST" }],
     ["/api/manage/cloud/test", { url: new URL("http://127.0.0.1:8765/api/manage/cloud/test"), method: "POST" }],
     ["/api/manage/cloud/fetch", { url: new URL("http://127.0.0.1:8765/api/manage/cloud/fetch"), method: "POST" }],

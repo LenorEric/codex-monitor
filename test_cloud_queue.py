@@ -154,7 +154,7 @@ class CloudQueueIntegrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent / (".test-cloud-queue-" + uuid.uuid4().hex)
         root.mkdir()
         self.addCleanup(shutil.rmtree, root)
-        self.cloud = CloudManager(root / "private", SkillManager(root / "codex", root / "private", root / "gemini"), None)
+        self.cloud = CloudManager(root / "private", SkillManager(root / "codex", root / "private", root / "gemini", agents_skills=root / ".agents" / "skills"), None)
         self.addCleanup(self.cloud.operation_queue.close)
         self.cloud._config["webdav"]["enabled"] = True
         self.state = SimpleNamespace(cloud=self.cloud, _signal_dashboard_cache=mock.Mock())

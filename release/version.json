@@ -1,5 +1,5 @@
 {
-  "version": "1.7.7",
+  "version": "1.7.8",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
@@ -14,8 +14,8 @@
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },
     "management.html": {
-      "size": 97732,
-      "sha256": "259c9a5c9c3cbc18be47e70008f45fe26a3184eb4060a080de11dfb843bcb6c6"
+      "size": 95641,
+      "sha256": "2b0ee1b7eb0dbefd182842acd689b154204602725a15d55949538bd288e50fd9"
     },
     "monitor_accounts.py": {
       "size": 76165,
@@ -70,8 +70,8 @@
       "sha256": "869548880052f5ec6b3a19ecae77b36da91f5e54e298cb75d00bc6ea9035b007"
     },
     "monitor_dashboard.py": {
-      "size": 96372,
-      "sha256": "048739eef592b6409e6a60f3043b38303d88f203d4961b99bfc9b6681c50244a"
+      "size": 96067,
+      "sha256": "cfd056fcb12f00679b0407e6518f4d90604e7a61d18083dc6e148c6812a15c7c"
     },
     "monitor_delivery.py": {
       "size": 45283,
@@ -134,8 +134,8 @@
       "sha256": "e64c34c4d8617bbdbc8474d6ee8f82330fc5524142de2b9d20d1522c7769c70a"
     },
     "monitor_skills.py": {
-      "size": 45263,
-      "sha256": "1813b02c260cce106925dfb5582dcd4f50e9ecb3a8e31861070294b3068d95e6"
+      "size": 38623,
+      "sha256": "32a631ba68cd3ede75b0fa40a9021ac72977efae105eafe9d7f25704df4614bf"
     },
     "monitor_sources.py": {
       "size": 298,
@@ -171,7 +171,7 @@
     },
     "version.json": {
       "size": 87,
-      "sha256": "8eda21d79db7b0f1daf4b60d145b5d04f8ebfbf590698535a759733ded9f8f0f"
+      "sha256": "6ec902a3e34a2d406148d7a15cd31c50341da9ac2f0fbdcdacdfc4ef8454b80a"
     }
   }
 }

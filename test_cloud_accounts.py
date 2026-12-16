@@ -19,7 +19,7 @@ class CloudAccountTests(unittest.TestCase):
         self.root = Path.cwd() / 'tmp' / ('account-test-' + uuid.uuid4().hex)
         self.root.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, self.root)
-        self.cloud = CloudManager(self.root / 'private', SkillManager(self.root / 'codex', self.root / 'private', self.root / 'gemini'), None)
+        self.cloud = CloudManager(self.root / 'private', SkillManager(self.root / 'codex', self.root / 'private', self.root / 'gemini', agents_skills=self.root / ".agents" / "skills"), None)
         self.addCleanup(self.cloud.operation_queue.close)
         self.client = MemoryWebDav()
         self.box = CryptoBox('', CryptoBox.descriptor(''))

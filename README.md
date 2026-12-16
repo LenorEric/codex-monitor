@@ -27,7 +27,7 @@ A lightweight Python service owns the data, dashboard, account vault, managed sk
 | Live quota monitoring | Authoritative 5-hour and 7-day percentages, reset times, plan-aware history curves, and server-pushed live updates. |
 | Token and cost analytics | Fresh input, cached input, cache writes, output, cache-hit rate, per-model totals, Standard/Fast attribution, and estimated cost. |
 | Multiple Codex accounts | Safe local account switching, login-slot creation, rename/delete controls, identity validation, and per-account history attribution. |
-| Skill management | Discover Codex and Gemini skills, move them into one private managed store, assign them with strict links or managed fallbacks, and synchronize changes. |
+| Skill management | Discover Codex and Gemini skills, install them in the shared agent skills folder, keep private backups, and synchronize changes. |
 | Encrypted multi-machine sync | AES-256-GCM WebDAV packages for copied API accounts, moved OpenAI accounts, and incremental usage journals with verified writes. |
 | Local-first privacy | Credentials and raw recorder data stay under `~/.codex-switch`; dashboard payloads redact secrets and cloud-downloaded history never contaminates local recorder files. |
 | Resilient operation | Atomic local writes, bounded incremental session-log scanning, revision-keyed response caches, conditional cloud updates, rollback-aware key rotation, and extensive unit coverage. |
@@ -172,21 +172,19 @@ API accounts use copy semantics:
 
 ## Managing skills
 
-The backend scans `CODEX_HOME/skills` and `~/.gemini/config/skills` for directories containing `SKILL.md`.
+The backend scans `~/.agents/skills`, `CODEX_HOME/skills`, and `~/.gemini/config/skills` for directories containing `SKILL.md`.
 
-1. Open **Manage skills & accounts**.
-2. Select **Scan skills** when you need a fresh discovery pass.
-3. Select skills and choose **Manage selected**.
-4. Assign each managed skill to Codex, Gemini, or both, and select **Shared** only for skills that should synchronize through WebDAV.
+1. Open **Manage skills & accounts** and choose **Scan skills**.
+2. Select skills and choose **Manage selected**.
+3. Select **Shared** for skills that should synchronize through WebDAV.
 
-Managed content is moved into `~/.codex-switch/skills`.
-The monitor creates strict per-skill symbolic links; Windows uses native directory junctions when symlinks are unavailable, while non-Windows systems use an ownership-marked managed copy as a fallback. Scanning preserves existing same-name target paths as unassigned conflicts; explicitly selecting **link to** replaces the conflicting path with the managed projection.
+The monitor installs one copy per skill in `~/.agents/skills`, which Codex and Gemini can both discover on Windows and Linux. It keeps a private backup in `~/.codex-switch/skills` and removes the old app folders after verifying both copies. During upgrade, it removes existing monitor-owned links and fallback copies after a successful installation. If same-name copies differ, it keeps both and reports a conflict.
 
 Newly managed skills are local-only by default. Existing managed skills retain their previous shared behavior when `skills.json` is upgraded. Cloud behavior is name-based for shared skills:
 
 - **Push:** local same-name content wins, remote-only skills remain, and accounts are never included.
 - **Fetch:** remote same-name shared content wins, local-only skills remain, and existing assignments are preserved.
-- **Unshare / Unmanage:** publishes a durable tombstone so stale machines remove the shared skill instead of uploading it again. Unsharing keeps the managed source on the initiating machine; unmanaging keeps independent assigned copies.
+- **Unshare / Unmanage:** publishes a durable tombstone so stale machines remove the shared skill instead of uploading it again. Unsharing keeps the managed source on the initiating machine; unmanaging leaves the installed folder and private backup in place.
 - **Restore:** exact API restore creates a local safety ZIP before replacing the shared managed set; local-only managed skills remain untouched.
 
 Changed shared skills and pending share-deletion tombstones receive independent two-minute stability windows. Stable content is uploaded automatically with unlimited retries, with 30 seconds between failures.
@@ -250,7 +248,7 @@ The canonical data root is `~/.codex-switch`:
 | --- | --- | --- |
 | `config.json` | Server and auto-update settings, plaintext WebDAV login password, cookie secret, password verifier, and derived encryption key | No |
 | `accounts/` | Sensitive Codex account vault and manifest | Explicit API Share/Link or OpenAI Release/Bind only |
-| `skills/` | Private managed skill source | Optional encrypted packages |
+| `skills/` | Private skill backups | Optional encrypted packages |
 | `usage_monitor_quota_readings.jsonl` | Retired recorder; existing files remain untouched | No |
 | `usage_monitor_token_events.jsonl` | Retired recorder; existing files remain untouched | No |
 | `usage_monitor_quota_api_responses.jsonl` | Optional raw quota API responses with capture/account/status metadata; disabled by default | No |
@@ -325,9 +323,8 @@ A nonempty `passwordHash` without its separate valid `passwordSalt` is rejected.
 
 ### A skill cannot be assigned
 
-- Inspect the target application's skill folder and the projection state shown in skill management.
+- Inspect `~/.agents/skills` and the status shown in skill management.
 - Selecting **link to** replaces any existing same-name target skill; scanning alone reports the conflict without replacing it or recording a projection error.
-- On Windows, ensure the account can create a symlink or native junction at the target.
 
 ## Development
 

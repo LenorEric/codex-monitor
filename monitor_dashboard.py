@@ -238,9 +238,8 @@ def dashboard_skill_status(status: dict) -> dict:
         "items": [{
             "name": item.get("name"),
             "shared": bool(item.get("shared")),
-            "assignments": item.get("assignments") or {},
-            "projections": {app: {"state": projection.get("state")} for app, projection in (item.get("projections") or {}).items()},
-            "errors": {app: "Projection error" for app in (item.get("errors") or {})},
+            "installed": bool(item.get("installed")),
+            "errors": {key: "Skill conflict or backup error" for key in (item.get("errors") or {})},
         } for item in status.get("items", [])],
     }
 
@@ -342,7 +341,7 @@ class UsageDashboardState:
         console_log("Startup: loading accounts, skills, and cloud configuration...")
         self.accounts = AccountManager(args.auth, getattr(args, "account_root", None) or data_home / "accounts")
         self.device_auth = DeviceAuthManager(args.codex_home, args.auth)
-        self.skills = SkillManager(args.codex_home, getattr(args, "data_home", None) or args.auth.parent / ".codex-switch", getattr(args, "gemini_skills", None))
+        self.skills = SkillManager(args.codex_home, getattr(args, "data_home", None) or args.auth.parent / ".codex-switch", getattr(args, "gemini_skills", None), agents_skills=getattr(args, "agents_skills", None))
         self.cloud = CloudManager(self.skills.private_root, self.skills, self.accounts)
         self.accounts.cloud = self.cloud
         from monitor_canonical import CanonicalDataStore, default_database_path
@@ -1033,6 +1032,7 @@ class UsageDashboardState:
             if self.skill_scan_requested or time.monotonic() - self.skill_scan_at >= 60:
                 self.skill_scan_requested = False
                 try:
+                    self.skills.refresh_backups()
                     self.skill_scan_snapshot = self.skills.scan(refresh=True)
                     self.skill_scan_at = time.monotonic()
                 except Exception as exc:
@@ -1260,7 +1260,7 @@ def management_payload(state: UsageDashboardState, include_remote: bool = False,
         "server": state.cloud.config()["server"],
         "editableConfig": state.cloud.editable_config(),
         "skills": dashboard_skill_status(state.skills.status()),
-        "scan": [{**{key: item.get(key) for key in ("name", "sources", "authoritativeSource", "defaultAssignments")}, **({"error": "Skill scan error"} if item.get("error") else {})} for item in state.skill_scan_snapshot],
+        "scan": [{**{key: item.get(key) for key in ("name", "sources")}, **({"error": "Skill scan error"} if item.get("error") else {})} for item in state.skill_scan_snapshot],
         "cloud": dashboard_cloud_status(state.cloud.redacted_status()),
         "accounts": accounts,
         "deviceAuth": state.device_auth.status(),
@@ -1443,7 +1443,7 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
                 "/api/control/login", "/api/control/setup",
                 "/api/accounts", "/api/accounts/switch", "/api/accounts/rename", "/api/accounts/delete", "/api/accounts/session-refresh", "/api/accounts/auto-reset", "/api/accounts/device-code",
                 "/api/manage/antigravity/refresh", "/api/manage/antigravity/account",
-                "/api/manage/skills/manage", "/api/manage/skills/assign",
+                "/api/manage/skills/manage",
                 "/api/manage/accounts/delete", "/api/manage/accounts/header", "/api/manage/accounts/common-header", "/api/manage/accounts/common", "/api/manage/accounts/migrate-sessions",
                 "/api/manage/server", "/api/manage/update/check", "/api/manage/cloud/queue/cancel",
             }
@@ -1523,9 +1523,6 @@ def serve_dashboard(args, opener: urllib.request.OpenerDirector | None, update_o
                     return
                 elif path == "/api/manage/skills/manage":
                     self.send_json(200, state.skills.manage(body.get("names") if isinstance(body.get("names"), list) else []))
-                    return
-                elif path == "/api/manage/skills/assign":
-                    self.send_json(200, state.skills.assign(body.get("name"), body.get("app"), body.get("enabled") is True))
                     return
                 elif path == "/api/manage/server":
                     self.send_json(200, state.cloud.update_server_config(body.get("host")))

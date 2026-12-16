@@ -5,13 +5,14 @@ import json
 import os
 import re
 import shutil
-import struct
 import time
 import uuid
 import zipfile
-from datetime import datetime
+from copy import deepcopy
+from functools import wraps
 from io import BytesIO
 from pathlib import Path, PurePosixPath
+from threading import RLock
 
 from monitor_accounts import atomic_write_json
 from monitor_common import now_iso as _timestamp
@@ -73,47 +74,6 @@ def _validate_portable_tree_paths(paths) -> None:
             seen[folded] = partial
 
 
-def _create_directory_junction(source: Path, target: Path) -> None:
-    import ctypes
-    from ctypes import wintypes
-
-    source_name = str(source.resolve(strict=True))
-    if source_name.startswith("\\\\?\\UNC\\"):
-        substitute_name = "\\??\\UNC\\" + source_name[8:]
-    elif source_name.startswith("\\\\?\\"):
-        substitute_name = "\\??\\" + source_name[4:]
-    elif source_name.startswith("\\\\"):
-        substitute_name = "\\??\\UNC\\" + source_name[2:]
-    else:
-        substitute_name = "\\??\\" + source_name
-    substitute_bytes, print_bytes = substitute_name.encode("utf-16-le"), source_name.encode("utf-16-le")
-    path_buffer = substitute_bytes + b"\0\0" + print_bytes + b"\0\0"
-    reparse_data = struct.pack("<LHHHHHH", 0xA0000003, 8 + len(path_buffer), 0, 0, len(substitute_bytes), len(substitute_bytes) + 2, len(print_bytes)) + path_buffer
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-    kernel32.DeviceIoControl.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    target.mkdir()
-    handle = kernel32.CreateFileW(str(target), 0x40000000, 0, None, 3, 0x02200000, None)
-    if handle == wintypes.HANDLE(-1).value:
-        error = ctypes.get_last_error()
-        target.rmdir()
-        raise ctypes.WinError(error)
-    try:
-        buffer = ctypes.create_string_buffer(reparse_data)
-        returned = wintypes.DWORD()
-        if not kernel32.DeviceIoControl(handle, 0x000900A4, buffer, len(reparse_data), None, 0, ctypes.byref(returned), None):
-            raise ctypes.WinError(ctypes.get_last_error())
-    except Exception:
-        kernel32.CloseHandle(handle)
-        target.rmdir()
-        raise
-    kernel32.CloseHandle(handle)
-
-
 def _is_link(path: Path) -> bool:
     return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
 
@@ -133,9 +93,9 @@ def _replace_with_retry(source: Path, target: Path) -> None:
             time.sleep(0.02 * (attempt + 1))
 
 
-def _tree_manifest(root: Path) -> list[dict]:
+def _tree_manifest(root: Path, *, legacy_copy: bool = False) -> list[dict]:
     root = root.resolve()
-    paths = sorted(root.rglob("*"), key=lambda item: item.as_posix().lower())
+    paths = sorted((path for path in root.rglob("*") if not legacy_copy or path != root / PROJECTION_COPY_MARKER), key=lambda item: item.as_posix().lower())
     _validate_portable_tree_paths(path.relative_to(root).as_posix() for path in paths)
     rows, total = [], 0
     for path in paths:
@@ -170,20 +130,46 @@ def _copy_verified(source: Path, target: Path) -> list[dict]:
     return expected
 
 
+def _locked(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
+def _present(path: Path) -> bool:
+    return path.exists() or _is_link(path)
+
+
+def _remove(path: Path) -> None:
+    if _is_link(path):
+        _unlink_directory_link(path)
+    elif path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 class SkillManager:
-    def __init__(self, codex_home: Path, private_root: Path | None = None, gemini_skills: Path | None = None):
-        self.codex_home = Path(codex_home)
+    def __init__(self, codex_home: Path, private_root: Path | None = None, gemini_skills: Path | None = None, *, agents_skills: Path | None = None):
         self.private_root = Path(private_root) if private_root is not None else Path.home() / ".codex-switch"
-        self.skills_root = self.private_root / "skills"
+        self.backup_root = self.private_root / "skills"
+        self.skills_root = Path(agents_skills) if agents_skills is not None else Path.home() / ".agents" / "skills"
+        self.paths = {"agents": self.skills_root, "codex": Path(codex_home) / "skills",
+                      "gemini": Path(gemini_skills) if gemini_skills is not None else Path.home() / ".gemini" / "config" / "skills"}
         self.state_path = self.private_root / "skills.json"
-        self.gemini_skills = Path(gemini_skills) if gemini_skills is not None else Path.home() / ".gemini" / "config" / "skills"
-        self.paths = {"codex": self.codex_home / "skills", "gemini": self.gemini_skills}
+        self.journal_path = self.private_root / "skills-transaction.json"
+        self.backup_root.mkdir(parents=True, exist_ok=True)
         self.skills_root.mkdir(parents=True, exist_ok=True)
+        if self.skills_root.resolve() == self.backup_root.resolve():
+            raise SkillError("Installed and backup skill directories must be distinct", 409)
         self.state = self._load_state()
+        self._recover()
+        self._lock = RLock()
+        self._errors = {}
         self._scan_cache = None
-        self._status_cache = None
         self._manifest_cache = {}
-        self.content_revision = 0
 
     def _load_state(self) -> dict:
         if not self.state_path.exists():
@@ -202,36 +188,104 @@ class SkillManager:
             raise SkillError("Skill assignment state requires data migration", 500)
         return state
 
-    def _save(self) -> None:
-        atomic_write_json(self.state_path, self.state)
+    def _recover(self) -> None:
+        if not self.journal_path.exists():
+            return
+        journal = json.loads(self.journal_path.read_text(encoding="utf-8"))
+        committed = self.state.get("transaction") == journal["id"]
+        for row in reversed(journal["changes"]):
+            target, old = Path(row["target"]), Path(row["old"])
+            stage = Path(row["stage"]) if row["stage"] else None
+            if not committed:
+                if _present(old):
+                    _remove(target)
+                    _replace_with_retry(old, target)
+                elif not row["existed"] and stage is not None and not _present(stage):
+                    _remove(target)
+            _remove(old)
+            if stage is not None:
+                _remove(stage)
+        self.journal_path.unlink()
 
+    def _commit(self, changes: dict, state: dict) -> None:
+        self._recover()
+        if not changes:
+            atomic_write_json(self.state_path, state)
+            self.state = state
+            self._scan_cache = None
+            return
+        # A journal protects moves across the installed folder, private store, and old app folders.
+        transaction = uuid.uuid4().hex
+        rows = [{"target": str(target.absolute()), "stage": str(stage.absolute()) if stage is not None else None,
+                 "old": str(target.with_name(f".skill-{transaction}-{index}.old").absolute()), "existed": _present(target)}
+                for index, (target, stage) in enumerate(changes.items())]
+        atomic_write_json(self.journal_path, {"id": transaction, "changes": rows})
+        try:
+            for row in rows:
+                target = Path(row["target"])
+                if row["existed"]:
+                    _replace_with_retry(target, Path(row["old"]))
+                if row["stage"]:
+                    _replace_with_retry(Path(row["stage"]), target)
+            state["transaction"] = transaction
+            atomic_write_json(self.state_path, state)
+            self.state = state
+        finally:
+            self._recover()
+        self._scan_cache = None
+
+    @staticmethod
+    def _stage(target: Path, changes: dict) -> Path:
+        stage = target.with_name(f".skill-{uuid.uuid4().hex}.tmp")
+        changes[target] = stage
+        return stage
+
+    def _cleanup(self, changes: dict) -> None:
+        if not self.journal_path.exists():
+            for stage in changes.values():
+                if stage is not None:
+                    _remove(stage)
+
+    def _legacy_kind(self, name: str, app: str) -> str | None:
+        target = self.paths[app] / name
+        if _is_link(target):
+            try:
+                return "link" if target.resolve(strict=False) == (self.backup_root / name).resolve() else None
+            except (OSError, RuntimeError):
+                return None
+        token = self.state["skills"].get(name, {}).get(f"{app}CopyToken")
+        if token and target.is_dir():
+            try:
+                marker = json.loads((target / PROJECTION_COPY_MARKER).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if isinstance(marker, dict) and marker.get("token") == token:
+                return "copy"
+        return None
+
+    @_locked
     def scan(self, refresh: bool = False) -> list[dict]:
         if self._scan_cache is not None and not refresh:
             return self._scan_cache
-        found = {}
-        for app in ("codex", "gemini"):
-            root = self.paths[app]
-            if not root.exists():
+        found, visited = {}, set()
+        for app, root in self.paths.items():
+            if root.resolve() in visited or root.resolve() == self.backup_root.resolve() or not root.is_dir():
                 continue
+            visited.add(root.resolve())
             for path in root.iterdir():
-                if path.name.startswith(".") or path.name.endswith((".tmp", ".quarantine")) or _is_link(path) or self._projection(path.name, app).get("kind") == "copy" or not path.is_dir() or not (path / "SKILL.md").is_file():
+                if path.name.startswith(".") or _is_link(path) or not (path / "SKILL.md").is_file():
                     continue
-                name = _safe_name(path.name)
+                if path.name in self.state["skills"] and (app == "agents" or self._legacy_kind(path.name, app)):
+                    continue
+                item = found.setdefault(path.name, {"name": path.name, "sources": []})
+                item["sources"].append(app)
                 try:
+                    _safe_name(path.name)
                     _tree_manifest(path)
-                except SkillError as exc:
-                    found.setdefault(name, {"name": name, "sources": [], "error": str(exc)})
-                    continue
-                found.setdefault(name, {"name": name, "sources": []})["sources"].append(app)
-        self._scan_cache = [{**item, "authoritativeSource": "codex" if "codex" in item["sources"] else "gemini", "defaultAssignments": item["sources"]} for item in sorted(found.values(), key=lambda row: row["name"].lower())]
+                except (OSError, SkillError) as exc:
+                    item["error"] = str(exc)
+        self._scan_cache = sorted(found.values(), key=lambda row: row["name"].lower())
         return self._scan_cache
-
-    def _invalidate_status(self, scan: bool = False, content: bool = False) -> None:
-        self._status_cache = None
-        if scan:
-            self._scan_cache = None
-        if content:
-            self.content_revision += 1
 
     @staticmethod
     def _file_identity(path: Path) -> tuple:
@@ -301,288 +355,176 @@ class SkillManager:
             raise SkillError("Skill changed while packaging", 409)
         return files
 
-    def _projection(self, name: str, app: str) -> dict:
-        source, target = self.skills_root / name, self.paths[app] / name
-        if not target.exists() and not target.is_symlink():
-            return {"state": "unlinked"}
-        if _is_link(target):
-            try:
-                return {"state": "linked" if target.resolve(strict=True) == source.resolve(strict=True) else "conflict", "target": str(target.resolve(strict=False))}
-            except OSError:
-                return {"state": "conflict", "target": "broken link"}
-        token = self.state["skills"].get(name, {}).get(f"{app}CopyToken")
-        try:
-            marker = json.loads((target / PROJECTION_COPY_MARKER).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            marker = {}
-        if token and marker.get("token") == token:
-            return {"state": "linked", "target": str(source), "kind": "copy"}
-        return {"state": "conflict", "target": str(target)}
+    def _validate_targets(self, names) -> None:
+        names = set(names)
+        folded = {name.casefold() for name in names}
+        existing = (path.name for root in (self.skills_root, self.backup_root) for path in root.iterdir() if path.name.casefold() in folded)
+        _validate_portable_names([*sorted(names), *existing])
 
-    def _create_projection_copy(self, name: str, app: str) -> None:
-        target = self.paths[app] / name
-        record = self.state["skills"].setdefault(name, {"codex": False, "gemini": False, "managedAt": _timestamp(), "shared": True})
-        token = uuid.uuid4().hex
-        try:
-            manifest = _copy_verified(self.skills_root / name, target)
-            (target / PROJECTION_COPY_MARKER).write_text(json.dumps({"version": 1, "token": token}, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
-        except Exception:
-            shutil.rmtree(target, ignore_errors=True)
-            raise
-        record[f"{app}CopyToken"] = token
-        record[f"{app}CopyManifestSha256"] = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-
-    def _remove_projection(self, name: str, app: str) -> None:
-        target = self.paths[app] / name
-        if self._projection(name, app).get("kind") == "copy":
-            shutil.rmtree(target)
-            self.state["skills"].get(name, {}).pop(f"{app}CopyToken", None)
-            self.state["skills"].get(name, {}).pop(f"{app}CopyManifestSha256", None)
-        else:
-            _unlink_directory_link(target)
-
-    def _refresh_projection_copy(self, name: str, app: str) -> None:
-        record = self.state["skills"].get(name, {})
-        if not record.get(f"{app}CopyToken") or self._projection(name, app).get("kind") != "copy":
-            return
-        manifest = self._tree_manifest_cached(self.skills_root / name)
-        digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-        if digest == record.get(f"{app}CopyManifestSha256"):
-            return
-        target = self.paths[app] / name
-        stage = target.with_name(f".{name}.{uuid.uuid4().hex}.tmp")
-        quarantine = target.with_name(f".{name}.{uuid.uuid4().hex}.quarantine")
-        try:
-            _copy_verified(self.skills_root / name, stage)
-            (stage / PROJECTION_COPY_MARKER).write_text(json.dumps({"version": 1, "token": record[f"{app}CopyToken"]}, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
-            _replace_with_retry(target, quarantine)
-            _replace_with_retry(stage, target)
-            shutil.rmtree(quarantine, ignore_errors=True)
-            record[f"{app}CopyManifestSha256"] = digest
-            self._save()
-        except Exception:
-            shutil.rmtree(stage, ignore_errors=True)
-            if quarantine.exists() and not target.exists():
-                _replace_with_retry(quarantine, target)
-            raise
-
-    def _create_projection_link(self, name: str, app: str) -> None:
-        target = self.paths[app] / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.symlink(self.skills_root / name, target, target_is_directory=True)
-        except OSError as exc:
-            if os.name != "nt":
-                try:
-                    self._create_projection_copy(name, app)
-                except OSError as copy_exc:
-                    raise SkillError(f"Could not create the {app} skill projection after symbolic-link failure: {copy_exc}", 409) from copy_exc
-                return
-            try:
-                _create_directory_junction(self.skills_root / name, target)
-            except OSError as junction_exc:
-                raise SkillError(f"Could not create the {app} skill link: {junction_exc}", 409) from junction_exc
-
-    def _replace_projection_conflict(self, name: str, app: str) -> None:
-        target = self.paths[app] / name
-        quarantine = target.with_name(f".{name}.{uuid.uuid4().hex}.quarantine")
-        os.replace(target, quarantine)
-        try:
-            self._create_projection_link(name, app)
-        except Exception:
-            if target.exists() or target.is_symlink():
-                _unlink_directory_link(target) if _is_link(target) else shutil.rmtree(target) if target.is_dir() else target.unlink()
-            os.replace(quarantine, target)
-            raise
-        _unlink_directory_link(quarantine) if _is_link(quarantine) else shutil.rmtree(quarantine) if quarantine.is_dir() else quarantine.unlink()
-
-    def _apply_assignment(self, name: str, app: str, enabled: bool) -> None:
-        name = _safe_name(name)
-        if app not in self.paths or not (self.skills_root / name / "SKILL.md").is_file():
-            raise SkillError("Unknown managed skill or application", 404)
-        record = self.state["skills"].setdefault(name, {"codex": False, "gemini": False, "managedAt": _timestamp(), "shared": True})
-        projection = self._projection(name, app)
-        if enabled:
-            if projection["state"] == "conflict":
-                self._replace_projection_conflict(name, app)
-            if projection["state"] == "unlinked":
-                self._create_projection_link(name, app)
-        elif projection["state"] == "linked":
-            self._remove_projection(name, app)
-        record[app] = bool(enabled)
-        record.pop(f"{app}Error", None)
-
-    def assign(self, name: str, app: str, enabled: bool) -> dict:
-        self._apply_assignment(name, app, enabled)
-        self._save()
-        self._invalidate_status()
-        return self.status()
-
+    @_locked
     def manage(self, names: list[str]) -> dict:
         scanned = {row["name"]: row for row in self.scan(refresh=True)}
         results = []
         for raw_name in names:
             name = _safe_name(raw_name)
-            _validate_portable_names([name, *(path.name for path in self.skills_root.iterdir() if not path.name.startswith("."))])
+            self._validate_targets([name])
             item = scanned.get(name)
+            if name in self.state["skills"]:
+                raise SkillError(f"Managed skill already exists: {name}", 409)
             if not item or item.get("error"):
                 raise SkillError(item.get("error") if item else f"Unmanaged skill not found: {name}", 404)
-            source = self.paths[item["authoritativeSource"]] / name
-            final = self.skills_root / name
-            if final.exists() or final.is_symlink():
-                raise SkillError(f"Managed skill already exists: {name}", 409)
-            stage = self.skills_root / f".{name}.{uuid.uuid4().hex}.tmp"
-            quarantines = []
+            active, backup = self.skills_root / name, self.backup_root / name
+            sources = [self.paths[app] / name for app in item["sources"]]
+            expected = _tree_manifest(sources[0])
+            if _present(active) and active not in sources:
+                raise SkillError(f"Installed skill destination is occupied: {name}", 409)
+            if _present(backup) and (_is_link(backup) or not backup.is_dir() or name not in self.state.get("inactiveBackups", {})):
+                raise SkillError(f"Private backup destination is occupied: {name}", 409)
+            state = deepcopy(self.state)
+            state.get("inactiveBackups", {}).pop(name, None)
+            state["skills"][name] = {"managedAt": _timestamp(), "sourceApps": item["sources"], "shared": False, "installed": True}
+            changes = {}
             try:
-                manifest = _copy_verified(source, stage)
-                for app in item["sources"]:
-                    original = self.paths[app] / name
-                    quarantine = original.with_name(f".{name}.{uuid.uuid4().hex}.quarantine")
-                    os.replace(original, quarantine)
-                    quarantines.append(quarantine)
-                os.replace(stage, final)
-                self.state["skills"][name] = {"codex": False, "gemini": False, "managedAt": _timestamp(), "sourceApps": item["sources"], "manifestSha256": hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(), "shared": False}
-                self._save()
-                errors = []
-                for app in item["defaultAssignments"]:
-                    try:
-                        self._apply_assignment(name, app, True)
-                    except SkillError as exc:
-                        self.state["skills"][name][f"{app}Error"] = str(exc)
-                        errors.append(str(exc))
-                self._save()
-                for quarantine in quarantines:
-                    shutil.rmtree(quarantine, ignore_errors=True)
-                results.append({"name": name, "managed": True, "assignmentErrors": errors})
-            except Exception:
-                shutil.rmtree(stage, ignore_errors=True)
-                if final.exists() or final.is_symlink():
-                    shutil.rmtree(final, ignore_errors=True)
-                for quarantine in quarantines:
-                    app_root = next((root for root in self.paths.values() if quarantine.parent == root), None)
-                    if app_root is not None and quarantine.exists() and not (app_root / name).exists():
-                        os.replace(quarantine, app_root / name)
-                raise
-        self._invalidate_status(scan=True, content=bool(results))
+                if active not in sources:
+                    _copy_verified(sources[0], self._stage(active, changes))
+                _copy_verified(sources[0], self._stage(backup, changes))
+                if any(_tree_manifest(stage) != expected for stage in changes.values()):
+                    raise SkillError(f"Skill changed while installing {name}", 409)
+                for source in sources:
+                    if _is_link(source) or _tree_manifest(source) != expected:
+                        raise SkillError(f"Same-name skill copies differ or changed for {name}", 409)
+                    if source != active:
+                        changes[source] = None
+                self._commit(changes, state)
+            finally:
+                self._cleanup(changes)
+            results.append({"name": name, "managed": True})
         return {"results": results, **self.status()}
 
+    @_locked
     def set_shared(self, name: str, shared: bool) -> dict:
         name = _safe_name(name)
-        if not (self.skills_root / name / "SKILL.md").is_file() or name not in self.state["skills"]:
-            raise SkillError(f"Managed skill not found: {name}", 404)
-        record = self.state["skills"][name]
+        if name not in self._installed_names():
+            raise SkillError(f"Installed managed skill not found: {name}", 404)
+        state = deepcopy(self.state)
+        record = state["skills"][name]
         shared = bool(shared)
-        if bool(record.get("shared")) == shared:
-            return {"name": name, "shared": shared, "changed": False, **self.status()}
-        record["shared"] = shared
-        if shared:
-            record["clearedDeletions"] = [row["id"] for row in self.state["deletions"].get(name, [])]
-        else:
-            self.state["deletions"].setdefault(name, []).append({"id": uuid.uuid4().hex, "deletedAt": _timestamp()})
-        self._save()
-        self._invalidate_status(content=True)
-        return {"name": name, "shared": shared, "changed": True, **self.status()}
+        changed = bool(record["shared"]) != shared
+        if changed:
+            record["shared"] = shared
+            if shared:
+                record["clearedDeletions"] = [row["id"] for row in state["deletions"].get(name, [])]
+            else:
+                state["deletions"].setdefault(name, []).append({"id": uuid.uuid4().hex, "deletedAt": _timestamp()})
+            self._commit({}, state)
+        return {"name": name, "shared": shared, "changed": changed, **self.status()}
 
+    @_locked
     def unmanage(self, name: str) -> dict:
         name = _safe_name(name)
-        source = self.skills_root / name
-        if not (source / "SKILL.md").is_file():
+        if name not in self.state["skills"]:
             raise SkillError(f"Managed skill not found: {name}", 404)
-        projections = {app: self._projection(name, app) for app in self.paths}
-        conflicts = [app for app, projection in projections.items() if projection["state"] == "conflict"]
-        if conflicts:
-            raise SkillError(f"Cannot unmanage {name}: unrelated path exists for {', '.join(conflicts)}", 409)
-        stages = {}
-        removed_links = []
-        source_quarantine = self.skills_root / f".{name}.{uuid.uuid4().hex}.quarantine"
-        original_record = dict(self.state["skills"][name]) if name in self.state["skills"] else None
-        try:
-            for app, projection in projections.items():
-                if projection["state"] != "linked":
-                    continue
-                target = self.paths[app] / name
-                stage = target.with_name(f".{name}.{uuid.uuid4().hex}.tmp")
-                _copy_verified(source, stage)
-                stages[app] = stage
-            for app, stage in stages.items():
-                target = self.paths[app] / name
-                self._remove_projection(name, app)
-                removed_links.append(app)
-                _replace_with_retry(stage, target)
-            os.replace(source, source_quarantine)
-            self.state["skills"].pop(name, None)
-            self.state["deletions"].setdefault(name, []).append({"id": uuid.uuid4().hex, "deletedAt": _timestamp()})
-            self._save()
-        except Exception:
-            if source_quarantine.exists() and not source.exists():
-                os.replace(source_quarantine, source)
-            for app in reversed(removed_links):
-                target = self.paths[app] / name
-                if target.exists() and not _is_link(target):
-                    shutil.rmtree(target)
-                elif _is_link(target):
-                    _unlink_directory_link(target)
-                self._create_projection_link(name, app)
-            if original_record is not None:
-                self.state["skills"][name] = original_record
-                self._save()
-            for stage in stages.values():
-                shutil.rmtree(stage, ignore_errors=True)
-            raise
-        shutil.rmtree(source_quarantine, ignore_errors=True)
-        self._invalidate_status(scan=True, content=True)
+        state = deepcopy(self.state)
+        if state["skills"].pop(name)["shared"]:
+            state["deletions"].setdefault(name, []).append({"id": uuid.uuid4().hex, "deletedAt": _timestamp()})
+        state.setdefault("inactiveBackups", {})[name] = True
+        self._commit({}, state)
+        self._errors.pop(name, None)
         return {"name": name, "unmanaged": True, **self.status()}
 
+    @_locked
     def reconcile(self) -> list[dict]:
-        errors = []
-        for path in self.skills_root.iterdir():
-            if not path.name.startswith(".") and path.is_dir() and (path / "SKILL.md").is_file():
-                self.state["skills"].setdefault(path.name, {"codex": False, "gemini": False, "managedAt": None, "shared": True})
-        for name, record in list(self.state["skills"].items()):
-            if not (self.skills_root / name / "SKILL.md").is_file():
-                errors.append({"name": name, "error": "Managed source is missing"})
-                continue
-            for app in self.paths:
-                try:
-                    projection = self._projection(name, app)
-                    if projection["state"] == "conflict":
-                        record[app] = False
-                        record.pop(f"{app}Error", None)
+        names = set(self.state["skills"])
+        names.update(path.name for path in self.backup_root.iterdir()
+                     if not path.name.startswith(".") and path.name not in self.state.get("inactiveBackups", {}) and (path / "SKILL.md").is_file())
+        self._errors.clear()
+        for name in sorted(names):
+            changes = {}
+            try:
+                _safe_name(name)
+                active, backup = self.skills_root / name, self.backup_root / name
+                if self.state["skills"].get(name, {}).get("installed"):
+                    continue
+                self._validate_targets([name])
+                if _is_link(backup):
+                    raise SkillError("Legacy backup is a link", 409)
+                expected = _tree_manifest(backup)
+                if _present(active):
+                    if _is_link(active) or _tree_manifest(active) != expected:
+                        raise SkillError("Installed folder conflicts with legacy backup", 409)
+                else:
+                    _copy_verified(backup, self._stage(active, changes))
+                visited = {self.skills_root.resolve(), self.backup_root.resolve()}
+                for app in ("codex", "gemini"):
+                    root = self.paths[app]
+                    if root.resolve() in visited:
                         continue
-                    self._apply_assignment(name, app, bool(record.get(app)))
-                except SkillError as exc:
-                    record[f"{app}Error"] = str(exc)
-                    errors.append({"name": name, "app": app, "error": str(exc)})
-        self._save()
-        self._invalidate_status()
-        return errors
+                    visited.add(root.resolve())
+                    kind = self._legacy_kind(name, app)
+                    if kind == "copy":
+                        copied = _tree_manifest(root / name, legacy_copy=True)
+                        if copied != expected:
+                            raise SkillError(f"Legacy {app} copy has different contents", 409)
+                    if kind:
+                        changes[root / name] = None
+                state = deepcopy(self.state)
+                record = state["skills"].setdefault(name, {"shared": True, "managedAt": None})
+                record["installed"] = True
+                for app in ("codex", "gemini"):
+                    for suffix in ("", "Error", "CopyToken", "CopyManifestSha256"):
+                        record.pop(app + suffix, None)
+                self._commit(changes, state)
+            except (OSError, SkillError) as exc:
+                self._errors[name] = str(exc)
+            finally:
+                self._cleanup(changes)
+        self._scan_cache = None
+        return [{"name": name, "error": error} for name, error in self._errors.items()]
 
+    def _installed_names(self) -> set[str]:
+        return {name for name, record in self.state["skills"].items() if record.get("installed")
+                and not _is_link(self.skills_root / name) and (self.skills_root / name / "SKILL.md").is_file()}
+
+    @_locked
+    def refresh_backups(self) -> None:
+        for name in sorted(self._installed_names()):
+            active, backup = self.skills_root / name, self.backup_root / name
+            changes = {}
+            try:
+                if _is_link(backup):
+                    raise SkillError("Backup destination is a link", 409)
+                if not (backup / "SKILL.md").is_file() or self._tree_manifest_cached(active) != self._tree_manifest_cached(backup):
+                    _copy_verified(active, self._stage(backup, changes))
+                    self._commit(changes, deepcopy(self.state))
+                self._errors.pop(name, None)
+            except (OSError, SkillError) as exc:
+                self._errors[name] = str(exc)
+            finally:
+                self._cleanup(changes)
+
+    @_locked
     def status(self) -> dict:
-        if self._status_cache is not None:
-            return self._status_cache
-        items = []
-        for path in sorted(self.skills_root.iterdir(), key=lambda item: item.name.lower()):
-            if path.name.startswith(".") or not path.is_dir() or not (path / "SKILL.md").is_file():
-                continue
-            record = self.state["skills"].setdefault(path.name, {"codex": False, "gemini": False, "managedAt": None, "shared": True})
-            for app in self.paths:
-                self._refresh_projection_copy(path.name, app)
-            items.append({"name": path.name, "shared": bool(record.get("shared")), "assignments": {app: bool(record.get(app)) for app in self.paths}, "projections": {app: self._projection(path.name, app) for app in self.paths}, "errors": {app: record.get(f"{app}Error") for app in self.paths if record.get(f"{app}Error")}})
-        self._status_cache = {"version": 1, "privatePath": str(self.skills_root), "items": items}
-        return self._status_cache
+        installed = self._installed_names()
+        names = installed | self.state["skills"].keys() | self._errors.keys()
+        return {"version": 1, "privatePath": str(self.backup_root), "items": [
+            {"name": name, "installed": name in installed, "shared": bool(self.state["skills"].get(name, {}).get("shared")),
+             "errors": {"skill": self._errors.get(name, "Installed managed skill is missing or invalid")} if name in self._errors or name not in installed else {}}
+            for name in sorted(names, key=str.lower)]}
 
+    @_locked
     def snapshot(self) -> bytes:
-        self._invalidate_status()
         skills = {}
         files = {}
         for item in self.status()["items"]:
+            if not item["installed"]:
+                continue
             skills[item["name"]] = self._tree_manifest_cached(self.skills_root / item["name"])
             files[item["name"]] = self._snapshot_files(self.skills_root / item["name"], skills[item["name"]])
         return self._build_snapshot(skills, files, self.state["deletions"], {name: record.get("clearedDeletions", []) for name, record in self.state["skills"].items() if name in skills})
 
+    @_locked
     def skill_snapshots(self, names: set[str] | None = None) -> dict[str, bytes]:
-        self._invalidate_status()
-        current = {item["name"] for item in self.status()["items"] if item["shared"]}
+        current = {item["name"] for item in self.status()["items"] if item["shared"] and item["installed"]}
         available = current | set(self.state["deletions"])
         if names is not None:
             available &= names
@@ -631,9 +573,9 @@ class SkillManager:
             archive.writestr("manifest.json", json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode())
         return buffer.getvalue()
 
+    @_locked
     def content_hashes(self, names: set[str] | None = None) -> dict[str, str]:
-        self._invalidate_status()
-        current = {item["name"] for item in self.status()["items"] if item["shared"]}
+        current = {item["name"] for item in self.status()["items"] if item["shared"] and item["installed"]}
         available = current | set(self.state["deletions"])
         if names is not None:
             available &= names
@@ -735,102 +677,66 @@ class SkillManager:
             raise SkillError("Skill snapshot contains unexpected files")
         return manifest, files
 
-    def merge(self, data: bytes) -> dict:
-        manifest, files = self.inspect_snapshot(data)
-        local = {item["name"]: _tree_manifest(self.skills_root / item["name"]) for item in self.status()["items"]}
-        local_only = {name for name in local if not self.state["skills"].get(name, {}).get("shared")}
-        self.state["deletions"] = self._merge_deletions(self.state["deletions"], manifest.get("deletions", {}))
-        remote_cleared = manifest.get("clearedDeletions", {})
-        deletions = sorted(name for name in local if name not in local_only and self._active_deletion_ids(self.state["deletions"], name) - set(self.state["skills"].get(name, {}).get("clearedDeletions", [])) - set(remote_cleared.get(name, [])))
-        additions = sorted(name for name in manifest["skills"].keys() - local.keys() if not self._active_deletion_ids(self.state["deletions"], name) - set(remote_cleared.get(name, [])))
-        updates = sorted(name for name in manifest["skills"].keys() & local.keys() if name not in local_only and manifest["skills"][name] != local[name])
-        updates = [name for name in updates if name not in deletions]
-        if not additions and not updates and not deletions:
-            self._save()
-            return {"added": [], "updated": [], "deleted": [], "projectionErrors": self.reconcile()}
-        stage = self.private_root / f".skills.{uuid.uuid4().hex}.tmp"
-        old = self.private_root / f".skills.{uuid.uuid4().hex}.old"
+    def _apply_cloud_changes(self, files: dict, replacements: list[str], deletions: list[str], state: dict) -> None:
+        self._validate_targets(replacements)
+        installed = self._installed_names()
+        changes = {}
         try:
-            shutil.copytree(self.skills_root, stage, symlinks=False)
-            for name in deletions:
-                shutil.rmtree(stage / name, ignore_errors=True)
-            for name in additions + updates:
-                target = stage / name
-                if target.exists():
-                    shutil.rmtree(target)
+            for name in replacements:
+                active, backup = self.skills_root / name, self.backup_root / name
+                if name not in installed and (_present(active) or name in self.state["skills"] or
+                                               (_present(backup) and name not in self.state.get("inactiveBackups", {}))):
+                    raise SkillError(f"Cloud skill conflicts with a local folder: {name}", 409)
+                if _is_link(active) or _is_link(backup):
+                    raise SkillError(f"Cloud skill destination is a link: {name}", 409)
+                stage = self._stage(active, changes)
                 for path, content in files[name].items():
-                    output = target / Path(*PurePosixPath(path).parts)
+                    output = stage / Path(*PurePosixPath(path).parts)
                     output.parent.mkdir(parents=True, exist_ok=True)
                     output.write_bytes(content)
-                _tree_manifest(target)
-            _replace_with_retry(self.skills_root, old)
-            _replace_with_retry(stage, self.skills_root)
+                _copy_verified(stage, self._stage(backup, changes))
+                record = state["skills"].setdefault(name, {"managedAt": _timestamp(), "sourceApps": ["cloud"]})
+                record.update(shared=True, installed=True)
+                state.get("inactiveBackups", {}).pop(name, None)
             for name in deletions:
-                for app in self.paths:
-                    target = self.paths[app] / name
-                    projection = self._projection(name, app)
-                    if projection.get("kind") == "copy" or _is_link(target) and target.resolve(strict=False) == (self.skills_root / name).resolve(strict=False):
-                        self._remove_projection(name, app)
-                self.state["skills"].pop(name, None)
-            for name in additions:
-                self.state["skills"].setdefault(name, {"codex": False, "gemini": False, "managedAt": _timestamp(), "sourceApps": ["cloud"], "shared": True})
-            for name in additions + updates:
-                self.state["skills"][name]["shared"] = True
-                if remote_cleared.get(name):
-                    self.state["skills"][name]["clearedDeletions"] = remote_cleared[name]
-            self._save()
-            shutil.rmtree(old)
-            errors = self.reconcile()
-            self._invalidate_status(scan=True, content=True)
-            return {"added": additions, "updated": updates, "deleted": deletions, "projectionErrors": errors}
-        except Exception:
-            shutil.rmtree(stage, ignore_errors=True)
-            if old.exists() and not self.skills_root.exists():
-                _replace_with_retry(old, self.skills_root)
-            raise
+                active, backup = self.skills_root / name, self.backup_root / name
+                if _is_link(backup):
+                    raise SkillError(f"Backup destination is a link: {name}", 409)
+                _copy_verified(active, self._stage(backup, changes))
+                changes[active] = None
+                state["skills"].pop(name, None)
+                state.setdefault("inactiveBackups", {})[name] = True
+            self._commit(changes, state)
+        finally:
+            self._cleanup(changes)
 
+    @_locked
+    def merge(self, data: bytes) -> dict:
+        manifest, files = self.inspect_snapshot(data)
+        local = {name: self._tree_manifest_cached(self.skills_root / name) for name in self._installed_names()}
+        state = deepcopy(self.state)
+        local_only = {name for name in local if not state["skills"][name]["shared"]}
+        state["deletions"] = self._merge_deletions(state["deletions"], manifest.get("deletions", {}))
+        remote_cleared = manifest.get("clearedDeletions", {})
+        deletions = sorted(name for name in local if name not in local_only and self._active_deletion_ids(state["deletions"], name) - set(state["skills"][name].get("clearedDeletions", [])) - set(remote_cleared.get(name, [])))
+        additions = sorted(name for name in files.keys() - local.keys() if not self._active_deletion_ids(state["deletions"], name) - set(remote_cleared.get(name, [])))
+        updates = sorted(name for name in files.keys() & local.keys() if name not in local_only and name not in deletions and manifest["skills"][name] != local[name])
+        for name in additions + updates:
+            if remote_cleared.get(name):
+                state["skills"].setdefault(name, {"managedAt": _timestamp(), "sourceApps": ["cloud"]})["clearedDeletions"] = remote_cleared[name]
+        if additions or updates or deletions or state != self.state:
+            self._apply_cloud_changes(files, additions + updates, deletions, state)
+        return {"added": additions, "updated": updates, "deleted": deletions, "projectionErrors": []}
+
+    @_locked
     def restore(self, data: bytes) -> dict:
         _, files = self.inspect_snapshot(data)
         safety_root = self.private_root / "safety-backups"
         safety_root.mkdir(parents=True, exist_ok=True)
-        safety_path = safety_root / f"skills-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+        safety_path = safety_root / f"skills-{time.time_ns()}.zip"
         safety_path.write_bytes(self.snapshot())
-        stage = self.private_root / f".skills.{uuid.uuid4().hex}.tmp"
-        old = self.private_root / f".skills.{uuid.uuid4().hex}.old"
-        local_only = {name for name, record in self.state["skills"].items() if not record.get("shared") and (self.skills_root / name / "SKILL.md").is_file()}
-        try:
-            stage.mkdir()
-            for name in local_only:
-                shutil.copytree(self.skills_root / name, stage / name, symlinks=False)
-            for name, entries in files.items():
-                if name in local_only:
-                    continue
-                for path, content in entries.items():
-                    target = stage / name / Path(*PurePosixPath(path).parts)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(content)
-            for name in files:
-                _tree_manifest(stage / name)
-            _replace_with_retry(self.skills_root, old)
-            _replace_with_retry(stage, self.skills_root)
-            surviving = set(files) | local_only
-            for name in list(self.state["skills"]):
-                if name not in surviving:
-                    for app in self.paths:
-                        target = self.paths[app] / name
-                        projection = self._projection(name, app)
-                        if projection.get("kind") == "copy" or _is_link(target) and target.resolve(strict=False) == (self.skills_root / name).resolve(strict=False):
-                            self._remove_projection(name, app)
-                    del self.state["skills"][name]
-            for name in set(files) - local_only:
-                self.state["skills"].setdefault(name, {"codex": False, "gemini": False, "managedAt": _timestamp(), "sourceApps": ["cloud"], "shared": True})["shared"] = True
-            self._save()
-            shutil.rmtree(old)
-            errors = self.reconcile()
-            self._invalidate_status(scan=True, content=True)
-            return {"restored": sorted(files), "safetyBackup": str(safety_path), "projectionErrors": errors}
-        except Exception:
-            shutil.rmtree(stage, ignore_errors=True)
-            if old.exists() and not self.skills_root.exists():
-                _replace_with_retry(old, self.skills_root)
-            raise
+        installed = self._installed_names()
+        shared = {name for name in installed if self.state["skills"][name]["shared"]}
+        local_only = installed - shared
+        self._apply_cloud_changes(files, sorted(files.keys() - local_only), sorted(shared - files.keys()), deepcopy(self.state))
+        return {"restored": sorted(files), "safetyBackup": str(safety_path), "projectionErrors": []}

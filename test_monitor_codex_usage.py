@@ -25,6 +25,7 @@ import monitor_common
 import codex_monitor_daemon
 import monitor_codex_usage
 import monitor_dashboard
+import monitor_skills
 import monitor_history
 import monitor_quota
 import monitor_session_refresh
@@ -176,6 +177,15 @@ class MonitorCodexUsageTests(unittest.TestCase):
             yield path
         finally:
             shutil.rmtree(path, ignore_errors=True)
+
+    @staticmethod
+    def skill_manager(codex_home, private, gemini):
+        return SkillManager(codex_home, private, gemini, agents_skills=codex_home / ".agents" / "skills")
+
+    @staticmethod
+    def managed_skill_path(manager, name):
+        manager.state["skills"][name] = {"shared": True, "installed": True}
+        return manager.skills_root / name
 
     def account_auth(self, account_id: str, refresh_token: str, **extra) -> dict:
         return {"auth_mode": "chatgpt", "tokens": {"account_id": account_id, "access_token": f"access-{account_id}", "id_token": f"id-{account_id}", "refresh_token": refresh_token}, **extra}
@@ -717,6 +727,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", quota_history=directory / "quota.jsonl", sample_log=directory / "samples.jsonl",
                 codex_home=directory, sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             with mock.patch("builtins.print"):
                 second_id = state.create_account("Second")["activeAccountId"]
@@ -759,6 +770,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 sample_log_max_bytes=1024, compact_history_days=None,
             )
 
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
 
             self.assertEqual(json.loads(state.accounts._account_path("ppl-pro").read_text(encoding="utf-8"))["tokens"]["refresh_token"], "refresh-external")
@@ -775,6 +787,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             )
 
             with mock.patch("builtins.print"):
+                args.agents_skills = directory / ".agents" / "skills"
                 monitor_dashboard.UsageDashboardState(args, object())
 
             self.assertEqual(json.loads(auth_path.read_text(encoding="utf-8"))["tokens"]["refresh_token"], "refresh-recorded")
@@ -787,6 +800,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", sample_log=directory / "samples.jsonl", codex_home=directory,
                 sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
 
             usage_response = {
@@ -833,6 +847,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", sample_log=directory / "samples.jsonl", codex_home=directory,
                 sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             state.accounts.manifest["cloudBindingEnabled"] = True
             state.accounts.active_account()["cloud"] = {"state": "bound-local", "accountKey": "opaque", "boundMachineId": "machine"}
@@ -853,6 +868,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", sample_log=directory / "samples.jsonl", codex_home=directory,
                 sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
 
             def verify_unlocked(*_args, **_kwargs):
@@ -881,6 +897,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", sample_log=directory / "samples.jsonl", codex_home=directory,
                 sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             with mock.patch("builtins.print"):
                 second_id = state.create_account("Second")["activeAccountId"]
@@ -934,6 +951,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", quota_history=directory / "quota.jsonl", sample_log=directory / "samples.jsonl",
                 codex_home=directory, sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             with mock.patch("builtins.print"):
                 second_id = state.create_account("Second")["activeAccountId"]
@@ -1434,6 +1452,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", quota_history=directory / "quota.jsonl", sample_log=directory / "samples.jsonl",
                 codex_home=directory, sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             with mock.patch("builtins.print"):
                 second_id = state.create_account("Second")["activeAccountId"]
@@ -1478,6 +1497,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", quota_history=directory / "quota.jsonl", sample_log=directory / "samples.jsonl",
                 codex_home=directory, sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             with mock.patch("builtins.print"):
                 second_id = state.create_account("Second")["activeAccountId"]
@@ -1502,6 +1522,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 auth=auth_path, state=directory / "state.json", history=directory / "history.jsonl", sample_log=directory / "samples.jsonl", codex_home=directory,
                 sample_log_max_bytes=1024, compact_history_days=None,
             )
+            args.agents_skills = directory / ".agents" / "skills"
             state = monitor_dashboard.UsageDashboardState(args, object())
             with mock.patch("builtins.print") as printed:
                 second_id = state.create_account("Second\nAccount")["activeAccountId"]
@@ -1868,7 +1889,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             self.assertTrue(manager._find(pending_id)["ready"])
             self.assertEqual(manager._find("ppl-pro")["identity"]["accountId"], manager._find(pending_id)["identity"]["accountId"])
             self.assertEqual(manager.attribution_for_auth(self.account_auth("acct-a", "another-refresh"))["accountSlotId"], pending_id)
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), manager)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), manager)
             self.assertEqual(cloud.usage_account_id("ppl-pro"), cloud.usage_account_id(pending_id))
 
     def test_duplicate_openai_profiles_refresh_credentials_independently(self):
@@ -3003,7 +3024,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_manager_saves_only_dashboard_bind_ip(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
 
             self.assertEqual(cloud.update_server_config("0.0.0.0"), {"host": "0.0.0.0", "restartRequired": True})
             self.assertEqual(json.loads(cloud.config_path.read_text(encoding="utf-8"))["server"], {"host": "0.0.0.0"})
@@ -3160,22 +3181,80 @@ class MonitorCodexUsageTests(unittest.TestCase):
         default_handler.assert_called_once_with(None, ("127.0.0.1", 12345))
 
 
-    def test_skill_management_moves_codex_source_and_assigns_strict_link(self):
+    def test_skill_management_installs_real_directory_and_backs_up(self):
         with self.account_directory() as directory:
-            codex_home, gemini, private = directory / "codex", directory / "gemini" / "config" / "skills", directory / "private"
-            source = codex_home / "skills" / "demo"
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            source = directory / "codex" / "skills" / "demo"
             source.mkdir(parents=True)
             (source / "SKILL.md").write_text("demo", encoding="utf-8")
-            manager = SkillManager(codex_home, private, gemini)
+            with mock.patch("monitor_skills.os.symlink", side_effect=AssertionError("symlink creation")):
+                manager.manage(["demo"])
+            installed = manager.skills_root / "demo"
+            backup = manager.backup_root / "demo" / "SKILL.md"
+            self.assertFalse(source.exists())
+            self.assertFalse(installed.is_symlink())
+            self.assertEqual(backup.read_text(encoding="utf-8"), "demo")
+            (installed / "SKILL.md").write_text("new contents", encoding="utf-8")
+            manager.refresh_backups()
+            self.assertEqual(backup.read_text(encoding="utf-8"), "new contents")
+            self.assertEqual(manager.skill_snapshots(), {})
+            manager.set_shared("demo", True)
+            manager.unmanage("demo")
+            manager.reconcile()
+            self.assertTrue(installed.is_dir())
+            self.assertTrue(backup.is_file())
+            self.assertEqual(manager.status()["items"], [])
+            self.assertIn("demo", manager.state["deletions"])
 
-            result = manager.manage(["demo"])
+    def test_skill_failed_install_keeps_the_original_and_can_retry(self):
+        with self.account_directory() as directory:
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            source = manager.paths["codex"] / "demo"
+            source.mkdir(parents=True)
+            (source / "SKILL.md").write_text("demo", encoding="utf-8")
+            with mock.patch("monitor_skills._copy_verified", side_effect=OSError("copy failed")), self.assertRaises(OSError):
+                manager.manage(["demo"])
+            self.assertTrue(source.is_dir())
+            self.assertFalse((manager.skills_root / "demo").exists())
+            manager.manage(["demo"])
+            self.assertFalse(source.exists())
 
-            self.assertTrue(result["results"][0]["managed"])
-            self.assertTrue(source.exists())
-            self.assertEqual((private / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8"), "demo")
-            self.assertEqual(manager.status()["items"][0]["projections"]["codex"]["state"], "linked")
-            self.assertEqual(source.resolve(), (private / "skills" / "demo").resolve())
-            self.assertFalse(manager.status()["items"][0]["assignments"]["gemini"])
+    def test_skill_commit_failure_rolls_back_moved_original(self):
+        with self.account_directory() as directory:
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            source = manager.paths["codex"] / "demo"
+            source.mkdir(parents=True)
+            (source / "SKILL.md").write_text("demo", encoding="utf-8")
+            write_json = monitor_skills.atomic_write_json
+
+            def fail_on_state(path, payload):
+                if path == manager.state_path:
+                    raise OSError("state write failed")
+                write_json(path, payload)
+
+            with mock.patch("monitor_skills.atomic_write_json", side_effect=fail_on_state), self.assertRaises(OSError):
+                manager.manage(["demo"])
+            self.assertTrue(source.is_dir())
+            self.assertFalse((manager.skills_root / "demo").exists())
+            self.assertFalse((manager.backup_root / "demo").exists())
+            manager.manage(["demo"])
+            self.assertFalse(source.exists())
+
+    def test_skill_fetch_and_restore_preserve_unmanaged_installed_conflict(self):
+        with self.account_directory() as directory:
+            local = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            local_skill = local.skills_root / "demo"
+            remote_skill = self.managed_skill_path(remote, "demo")
+            for path, content in ((local_skill, "local"), (remote_skill, "remote")):
+                path.mkdir()
+                (path / "SKILL.md").write_text(content, encoding="utf-8")
+            for operation in (local.merge, local.restore):
+                with self.assertRaisesRegex(SkillError, "conflicts with a local folder"):
+                    operation(remote.snapshot())
+            self.assertEqual((local_skill / "SKILL.md").read_text(encoding="utf-8"), "local")
+            self.assertEqual(local.skill_snapshots(), {})
+            self.assertEqual(local.scan()[0]["sources"], ["agents"])
 
     def test_skill_names_reject_shell_metacharacters_and_windows_aliases(self):
         for name in ("demo", "demo.skill-2", "A_1"):
@@ -3184,25 +3263,9 @@ class MonitorCodexUsageTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SkillError):
                 _safe_name(name)
 
-    @unittest.skipUnless(os.name == "nt", "Windows junction fallback")
-    def test_skill_assignment_uses_native_junction_when_symlink_is_denied(self):
-        with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("managed", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-
-            with mock.patch("monitor_skills.os.symlink", side_effect=OSError("privilege not held")):
-                manager.assign("demo", "codex", True)
-
-            projection = codex_home / "skills" / "demo"
-            self.assertTrue(projection.is_junction())
-            self.assertEqual(projection.resolve(strict=True), managed.resolve(strict=True))
-
     def test_skill_snapshot_rejects_nonportable_skill_name(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             buffer = BytesIO()
             manifest = {"version": 1, "skills": {"evil&whoami": [{"path": "SKILL.md", "size": 4, "sha256": hashlib.sha256(b"demo").hexdigest()}]}, "deletions": {}, "clearedDeletions": {}}
             with zipfile.ZipFile(buffer, "w") as archive:
@@ -3214,7 +3277,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_snapshot_rejects_paths_that_collide_or_fail_on_windows(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             for paths in (("SKILL.md", "Docs/Readme.md", "docs/README.md"), ("SKILL.md", "nested/CON.txt"), ("SKILL.md", "trailing. ")):
                 with self.subTest(paths=paths):
                     buffer = BytesIO()
@@ -3228,7 +3291,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_snapshot_rejects_case_colliding_skill_names(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             buffer = BytesIO()
             row = [{"path": "SKILL.md", "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}]
             manifest = {"version": 1, "skills": {"Alpha": row, "alpha": row}, "deletions": {}, "clearedDeletions": {}}
@@ -3240,87 +3303,37 @@ class MonitorCodexUsageTests(unittest.TestCase):
             with self.assertRaisesRegex(SkillError, "collide"):
                 manager.inspect_snapshot(buffer.getvalue())
 
-    def test_non_windows_projection_copy_fallback_refreshes_and_removes_owned_copy(self):
+    def test_skill_management_preserves_different_same_name_originals(self):
         with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("one", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-            manager._create_projection_copy("demo", "codex")
-            manager.state["skills"]["demo"]["codex"] = True
-            manager._save()
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            for app in ("codex", "gemini"):
+                target = manager.paths[app] / "demo"
+                target.mkdir(parents=True)
+                (target / "SKILL.md").write_text(app, encoding="utf-8")
+            with self.assertRaisesRegex(SkillError, "copies differ"):
+                manager.manage(["demo"])
+            self.assertTrue(all((manager.paths[app] / "demo" / "SKILL.md").is_file() for app in ("codex", "gemini")))
+            self.assertFalse((manager.skills_root / "demo").exists())
 
-            projection = codex_home / "skills" / "demo"
-            self.assertEqual(manager.status()["items"][0]["projections"]["codex"]["kind"], "copy")
-            (managed / "SKILL.md").write_text("two", encoding="utf-8")
-            manager._invalidate_status()
-            self.assertEqual(manager.status()["items"][0]["projections"]["codex"]["state"], "linked")
-            self.assertEqual((projection / "SKILL.md").read_text(encoding="utf-8"), "two")
-
-            manager.assign("demo", "codex", False)
-
-            self.assertFalse(projection.exists())
-            self.assertNotIn("codexCopyToken", manager.state["skills"]["demo"])
-
-    def test_non_windows_assignment_falls_back_to_owned_copy_when_symlink_is_denied(self):
+    def test_skill_upgrade_only_removes_verified_legacy_copy(self):
         with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("managed", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-
-            with mock.patch("monitor_skills.os.symlink", side_effect=OSError("not supported")), mock.patch("monitor_skills.os.name", "posix"):
-                manager.assign("demo", "codex", True)
-
-            projection = manager.status()["items"][0]["projections"]["codex"]
-            self.assertEqual(projection["state"], "linked")
-            self.assertEqual(projection["kind"], "copy")
-            self.assertEqual((codex_home / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8"), "managed")
-
-    def test_skill_management_codex_wins_duplicate_and_assigns_both(self):
-        with self.account_directory() as directory:
-            codex_home, gemini, private = directory / "codex", directory / "gemini" / "config" / "skills", directory / "private"
-            for root, text in ((codex_home / "skills", "codex"), (gemini, "gemini")):
-                (root / "same").mkdir(parents=True)
-                (root / "same" / "SKILL.md").write_text(text, encoding="utf-8")
-            manager = SkillManager(codex_home, private, gemini)
-
-            manager.manage(["same"])
-
-            self.assertEqual((private / "skills" / "same" / "SKILL.md").read_text(encoding="utf-8"), "codex")
-            self.assertEqual(manager.status()["items"][0]["projections"]["codex"]["state"], "linked")
-            self.assertEqual(manager.status()["items"][0]["projections"]["gemini"]["state"], "linked")
-            self.assertEqual(manager.status()["items"][0]["assignments"], {"codex": True, "gemini": True})
-            self.assertFalse(manager.status()["items"][0]["shared"])
-            self.assertEqual(manager.skill_snapshots(), {})
-
-    def test_skill_unmanage_replaces_assigned_links_with_independent_copies(self):
-        with self.account_directory() as directory:
-            codex_home, gemini, private = directory / "codex", directory / "gemini" / "config" / "skills", directory / "private"
-            source = codex_home / "skills" / "demo"
-            source.mkdir(parents=True)
-            (source / "SKILL.md").write_text("demo", encoding="utf-8")
-            (source / "nested").mkdir()
-            (source / "nested" / "value.txt").write_text("value", encoding="utf-8")
-            manager = SkillManager(codex_home, private, gemini)
-            manager.manage(["demo"])
-            manager.assign("demo", "gemini", True)
-
-            result = manager.unmanage("demo")
-
-            self.assertTrue(result["unmanaged"])
-            self.assertFalse((private / "skills" / "demo").exists())
-            self.assertNotIn("demo", manager.state["skills"])
-            for target in (codex_home / "skills" / "demo", gemini / "demo"):
-                self.assertTrue(target.is_dir())
-                self.assertFalse(target.is_symlink())
-                self.assertFalse(getattr(target, "is_junction", lambda: False)())
-                self.assertEqual((target / "nested" / "value.txt").read_text(encoding="utf-8"), "value")
-                self.assertEqual(list(target.parent.glob(".demo.*")), [])
-            (codex_home / "skills" / "demo" / "nested" / "value.txt").write_text("codex", encoding="utf-8")
-            self.assertEqual((gemini / "demo" / "nested" / "value.txt").read_text(encoding="utf-8"), "value")
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            backup = manager.backup_root / "demo"
+            backup.mkdir()
+            (backup / "SKILL.md").write_text("original", encoding="utf-8")
+            old = manager.paths["codex"] / "demo"
+            old.mkdir(parents=True)
+            (old / "SKILL.md").write_text("different", encoding="utf-8")
+            (old / ".codex-switch-managed-copy.json").write_text('{"token":"legacy"}', encoding="utf-8")
+            manager.state["skills"]["demo"] = {"shared": True, "codex": True, "codexCopyToken": "legacy"}
+            self.assertTrue(manager.reconcile())
+            self.assertTrue(old.is_dir())
+            (old / "SKILL.md").write_text("original", encoding="utf-8")
+            self.assertEqual(manager.reconcile(), [])
+            self.assertFalse(old.exists())
+            self.assertTrue(backup.is_dir())
+            self.assertTrue((manager.skills_root / "demo").is_dir())
+            self.assertTrue(manager.status()["items"][0]["shared"])
 
     def test_skill_unmanage_records_deletion_tombstone_in_snapshot(self):
         with self.account_directory() as directory:
@@ -3328,9 +3341,10 @@ class MonitorCodexUsageTests(unittest.TestCase):
             source = codex_home / "skills" / "demo"
             source.mkdir(parents=True)
             (source / "SKILL.md").write_text("demo", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
+            manager = self.skill_manager(codex_home, private, directory / "gemini")
             manager.manage(["demo"])
 
+            manager.set_shared("demo", True)
             manager.unmanage("demo")
 
             manifest, _ = manager.inspect_snapshot(manager.snapshot())
@@ -3338,16 +3352,16 @@ class MonitorCodexUsageTests(unittest.TestCase):
             self.assertEqual(len(manifest["deletions"]["demo"]), 1)
             self.assertEqual(manifest["deletions"]["demo"][0]["id"], manager.state["deletions"]["demo"][0]["id"])
 
-    def test_skill_fetch_tombstone_removes_stale_managed_source_and_link(self):
+    def test_skill_fetch_tombstone_removes_stale_install_and_keeps_backup(self):
         with self.account_directory() as directory:
             codex_home, private = directory / "codex", directory / "private"
-            stale = SkillManager(codex_home, private, directory / "gemini")
+            stale = self.skill_manager(codex_home, private, directory / "gemini")
             managed = private / "skills" / "demo"
             managed.mkdir(parents=True)
             (managed / "SKILL.md").write_text("stale", encoding="utf-8")
-            stale.assign("demo", "codex", True)
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
-            remote_skill = remote.skills_root / "demo"
+            stale.reconcile()
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("remote", encoding="utf-8")
             remote.unmanage("demo")
@@ -3355,37 +3369,37 @@ class MonitorCodexUsageTests(unittest.TestCase):
             result = stale.merge(remote.snapshot())
 
             self.assertEqual(result["deleted"], ["demo"])
-            self.assertFalse(managed.exists())
+            self.assertTrue(managed.exists())
             self.assertFalse((codex_home / "skills" / "demo").exists())
             self.assertNotIn("demo", stale.state["skills"])
             self.assertEqual(stale.state["deletions"], remote.state["deletions"])
 
     def test_local_tombstone_suppresses_stale_remote_fetch_after_unmanage(self):
         with self.account_directory() as directory:
-            local = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            local_skill = local.skills_root / "demo"
+            local = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            local_skill = self.managed_skill_path(local, "demo")
             local_skill.mkdir(parents=True)
             (local_skill / "SKILL.md").write_text("local", encoding="utf-8")
             local.unmanage("demo")
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
-            remote_skill = remote.skills_root / "demo"
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("stale remote", encoding="utf-8")
 
             result = local.merge(remote.snapshot())
 
             self.assertEqual(result["added"], [])
-            self.assertFalse((local.skills_root / "demo").exists())
+            self.assertTrue((local.skills_root / "demo").exists())
             self.assertNotIn("demo", local.state["skills"])
 
     def test_skill_push_tombstone_suppresses_stale_local_copy(self):
         with self.account_directory() as directory:
-            stale = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            stale_skill = stale.skills_root / "demo"
+            stale = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            stale_skill = self.managed_skill_path(stale, "demo")
             stale_skill.mkdir(parents=True)
             (stale_skill / "SKILL.md").write_text("stale", encoding="utf-8")
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
-            remote_skill = remote.skills_root / "demo"
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("remote", encoding="utf-8")
             remote.unmanage("demo")
@@ -3412,8 +3426,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_share_state_is_saved_and_queued_while_webdav_is_disabled(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            managed = skills.skills_root / "demo"
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            managed = self.managed_skill_path(skills, "demo")
             managed.mkdir(parents=True)
             (managed / "SKILL.md").write_text("demo", encoding="utf-8")
             skills.reconcile()
@@ -3430,9 +3444,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
     def test_explicit_share_clears_known_tombstone_and_allows_readding_skill(self):
         with self.account_directory() as directory:
             codex_home, private = directory / "codex", directory / "private"
-            manager = SkillManager(codex_home, private, directory / "gemini")
+            manager = self.skill_manager(codex_home, private, directory / "gemini")
             manager.state["deletions"]["demo"] = [{"id": "deleted-revision", "deletedAt": "2026-01-01T00:00:00Z"}]
-            manager._save()
             source = codex_home / "skills" / "demo"
             source.mkdir(parents=True)
             (source / "SKILL.md").write_text("intentional re-add", encoding="utf-8")
@@ -3448,14 +3461,13 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_unshare_keeps_local_managed_skill_and_tombstone_removes_shared_peer(self):
         with self.account_directory() as directory:
-            origin = SkillManager(directory / "origin-codex", directory / "origin-private", directory / "origin-gemini")
-            peer = SkillManager(directory / "peer-codex", directory / "peer-private", directory / "peer-gemini")
+            origin = self.skill_manager(directory / "origin-codex", directory / "origin-private", directory / "origin-gemini")
+            peer = self.skill_manager(directory / "peer-codex", directory / "peer-private", directory / "peer-gemini")
             for manager in (origin, peer):
-                skill = manager.skills_root / "demo"
+                skill = self.managed_skill_path(manager, "demo")
                 skill.mkdir(parents=True)
                 (skill / "SKILL.md").write_text("demo", encoding="utf-8")
                 manager.reconcile()
-            peer.assign("demo", "codex", True)
 
             origin.set_shared("demo", False)
             tombstone = origin.skill_snapshots({"demo"})["demo"]
@@ -3470,14 +3482,14 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_restore_preserves_local_only_managed_skill(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            local = manager.skills_root / "local"
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            local = self.managed_skill_path(manager, "local")
             local.mkdir(parents=True)
             (local / "SKILL.md").write_text("local", encoding="utf-8")
             manager.reconcile()
             manager.set_shared("local", False)
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
-            shared = remote.skills_root / "shared"
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            shared = self.managed_skill_path(remote, "shared")
             shared.mkdir(parents=True)
             (shared / "SKILL.md").write_text("shared", encoding="utf-8")
 
@@ -3488,83 +3500,10 @@ class MonitorCodexUsageTests(unittest.TestCase):
             self.assertTrue(manager.state["skills"]["shared"]["shared"])
             self.assertEqual(set(result["restored"]), {"shared"})
 
-    def test_skill_unmanage_preserves_unrelated_projection_and_managed_source(self):
-        with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("managed", encoding="utf-8")
-            conflict = codex_home / "skills" / "demo"
-            conflict.mkdir(parents=True)
-            (conflict / "keep.txt").write_text("keep", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-
-            with self.assertRaises(SkillError):
-                manager.unmanage("demo")
-
-            self.assertEqual((conflict / "keep.txt").read_text(encoding="utf-8"), "keep")
-            self.assertEqual((managed / "SKILL.md").read_text(encoding="utf-8"), "managed")
-
-    def test_skill_assignment_replaces_unrelated_same_name_path(self):
-        with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("managed", encoding="utf-8")
-            conflict = codex_home / "skills" / "demo"
-            conflict.mkdir(parents=True)
-            (conflict / "keep.txt").write_text("keep", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-
-            manager.assign("demo", "codex", True)
-
-            self.assertEqual(conflict.resolve(), managed.resolve())
-            self.assertFalse((conflict / "keep.txt").exists())
-            self.assertEqual((conflict / "SKILL.md").read_text(encoding="utf-8"), "managed")
-
-    def test_skill_assignment_replaces_same_name_local_skill_with_managed_link(self):
-        with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("managed", encoding="utf-8")
-            local = codex_home / "skills" / "demo"
-            local.mkdir(parents=True)
-            (local / "SKILL.md").write_text("local", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-
-            manager.assign("demo", "codex", True)
-
-            self.assertEqual(local.resolve(), managed.resolve())
-            self.assertEqual((local / "SKILL.md").read_text(encoding="utf-8"), "managed")
-            self.assertTrue(manager.state["skills"]["demo"]["codex"])
-            self.assertEqual(manager.status()["items"][0]["projections"]["codex"]["state"], "linked")
-
-    def test_skill_reconcile_leaves_same_name_local_skill_as_unassigned_conflict(self):
-        with self.account_directory() as directory:
-            codex_home, private = directory / "codex", directory / "private"
-            managed = private / "skills" / "demo"
-            managed.mkdir(parents=True)
-            (managed / "SKILL.md").write_text("managed", encoding="utf-8")
-            local = codex_home / "skills" / "demo"
-            local.mkdir(parents=True)
-            (local / "SKILL.md").write_text("local", encoding="utf-8")
-            manager = SkillManager(codex_home, private, directory / "gemini")
-            manager.state["skills"]["demo"] = {"codex": True, "gemini": False, "managedAt": None, "codexError": "stale projection error"}
-            manager._save()
-
-            self.assertEqual(manager.reconcile(), [])
-
-            self.assertNotEqual(local.resolve(), managed.resolve())
-            self.assertEqual((local / "SKILL.md").read_text(encoding="utf-8"), "local")
-            self.assertFalse(manager.state["skills"]["demo"]["codex"])
-            self.assertEqual(manager.status()["items"][0]["projections"]["codex"]["state"], "conflict")
-            self.assertEqual(manager.status()["items"][0]["errors"], {})
-
     def test_skill_merge_applies_remote_then_managed_then_local_precedence(self):
         with self.account_directory() as directory:
             codex_home, private = directory / "codex", directory / "private"
-            manager = SkillManager(codex_home, private, directory / "gemini")
+            manager = self.skill_manager(codex_home, private, directory / "gemini")
             for name, content in (("updated", "managed-old"), ("managed-only", "keep")):
                 target = private / "skills" / name
                 target.mkdir(parents=True)
@@ -3572,12 +3511,13 @@ class MonitorCodexUsageTests(unittest.TestCase):
             local = codex_home / "skills" / "updated"
             local.mkdir(parents=True)
             (local / "SKILL.md").write_text("local", encoding="utf-8")
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
             for name, content in (("updated", "webdav"), ("new", "new-webdav")):
-                target = remote.skills_root / name
+                target = self.managed_skill_path(remote, name)
                 target.mkdir(parents=True)
                 (target / "SKILL.md").write_text(content, encoding="utf-8")
 
+            manager.reconcile()
             result = manager.merge(remote.snapshot())
 
             self.assertEqual(result["added"], ["new"])
@@ -3587,12 +3527,10 @@ class MonitorCodexUsageTests(unittest.TestCase):
             self.assertFalse((codex_home / "skills" / "new").exists())
             self.assertNotEqual(local.resolve(), (private / "skills" / "updated").resolve())
             self.assertEqual((local / "SKILL.md").read_text(encoding="utf-8"), "local")
-            self.assertFalse(manager.state["skills"]["updated"]["codex"])
-            self.assertFalse(manager.state["skills"]["new"]["codex"])
 
     def test_skill_snapshot_rejects_traversal_and_preserves_assignments_outside_payload(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             buffer = BytesIO()
             manifest = {"version": 1, "skills": {"demo": [{"path": "../escape", "size": 1, "sha256": "x"}]}}
             with zipfile.ZipFile(buffer, "w") as archive:
@@ -3602,11 +3540,11 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 manager.inspect_snapshot(buffer.getvalue())
             self.assertNotIn(b"assignments", manager.snapshot())
 
-    def test_skill_content_hash_detects_directly_added_managed_skill_after_status_cache(self):
+    def test_skill_content_hash_detects_new_managed_skill(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             initial_hash = manager.content_hashes()
-            skill = manager.skills_root / "added"
+            skill = self.managed_skill_path(manager, "added")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("added", encoding="utf-8")
 
@@ -3614,8 +3552,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_direct_hashes_match_packages_without_building_zips(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            skill = manager.skills_root / "demo"
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            skill = self.managed_skill_path(manager, "demo")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("demo", encoding="utf-8")
             manager.status()
@@ -3633,8 +3571,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_manifest_cache_reads_only_changed_files(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            skill = manager.skills_root / "demo"
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            skill = self.managed_skill_path(manager, "demo")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("demo", encoding="utf-8")
             payload = skill / "payload.txt"
@@ -3658,8 +3596,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_manifest_cache_performs_bounded_full_rehash(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            skill = manager.skills_root / "demo"
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            skill = self.managed_skill_path(manager, "demo")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("demo", encoding="utf-8")
             (skill / "payload.txt").write_text("payload", encoding="utf-8")
@@ -3681,8 +3619,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_snapshot_rejects_tree_change_during_packaging(self):
         with self.account_directory() as directory:
-            manager = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            skill = manager.skills_root / "demo"
+            manager = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            skill = self.managed_skill_path(manager, "demo")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("demo", encoding="utf-8")
             manifest = manager._tree_manifest_cached(skill)
@@ -3933,7 +3871,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_account_payload_delete_verifies_and_removes_one_file(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             key = "account-key"
             client = SimpleNamespace(get=mock.Mock(return_value=(json.dumps(combined_account({"version": 1, "accountKey": key})).encode(), '"account-etag"')), delete=mock.Mock())
             box = SimpleNamespace(decrypt=lambda _purpose, payload, *_args: payload)
@@ -3946,7 +3884,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_account_payload_delete_reports_already_deleted_when_remote_payload_is_missing(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             key = "missing-account-key"
 
             class Client:
@@ -3973,8 +3911,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_upload_removes_only_preexisting_unreferenced_packages(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            skill = skills.skills_root / "demo"
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            skill = self.managed_skill_path(skills, "demo")
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("demo", encoding="utf-8")
             cloud = CloudManager(directory / "private", skills, None)
@@ -4016,7 +3954,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_account_metadata_never_contains_encoded_credentials(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             payload = combined_account({"version": 1, "accountKey": "key"}, b'{"tokens":{"access_token":"private"}}')
             state, auth = cloud._account_data("key", payload)
             self.assertNotIn("auth", state)
@@ -4026,7 +3964,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_fetch_downloads_only_changed_remote_metadata(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             local = json.loads(cloud.state_path.read_text(encoding="utf-8"))
             local["remote"] = {
@@ -4074,7 +4012,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_fetch_skips_unchanged_version_two_packages(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             content_hash = "a" * 64
             cloud._state["remote"]["skills"] = {"version": 2, "indexEtag": '"current"', "indexId": "index", "packages": {"alpha": {"packageId": content_hash, "contentSha256": content_hash}}}
@@ -4105,7 +4043,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_fetch_records_changed_pointer_when_local_packages_already_match(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             content_hash = "a" * 64
             cloud._state["remote"]["skills"] = {"version": 2, "indexEtag": '"old"', "indexId": "old-index", "packages": {}}
@@ -4132,7 +4070,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_fetch_downloads_only_mismatched_version_two_packages(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             alpha_hash, beta_hash = "a" * 64, "b" * 64
             index = {
@@ -4163,7 +4101,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_fetch_reapplies_cached_webdav_snapshot_over_local_managed_changes(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             cloud._state["remote"]["skills"] = {"version": 2, "indexEtag": '"current"', "indexId": "snapshot", "packages": {"demo": {"packageId": "a" * 64, "contentSha256": "base"}}, "updatedAt": "then"}
             cloud._state["skills"] = {"indexEtag": '"current"', "indexId": "snapshot", "localSha256": {"demo": "base"}}
@@ -4195,7 +4133,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_fetch_lists_accounts_without_downloading_or_uploading_them(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             accounts = SimpleNamespace(lock=threading.RLock(), manifest={"accounts": []}, overwrite_from_cloud=mock.Mock(return_value={"localWinners": ["local-id"]}), push_bound_accounts=mock.Mock(return_value=[]))
             cloud = CloudManager(directory / "private", skills, accounts)
             state = {"version": 1, "accountKey": "owned", "label": "Owned", "boundMachineId": cloud.machine_id, "revisionId": "revision"}
@@ -4223,7 +4161,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_push_uploads_skills_and_usage_but_no_account_payloads(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
 
             usage = {"packagesUploaded": 2, "pendingRecords": 0, "oldestBufferedAt": None, "nextUploadAt": None, "pushedAt": "now"}
@@ -4248,7 +4186,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
                 return {"deleted": True}
 
             accounts = SimpleNamespace(lock=threading.RLock(), manifest={"accounts": []}, share_cloud_account=delete_account, release_cloud_account=lambda _cloud, _account_id: entered_release.set() or {"released": True})
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), accounts)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), accounts)
             delete_thread = threading.Thread(target=cloud.share_local_account, args=("account-a",))
             release_thread = threading.Thread(target=cloud.release_local_account, args=("account-b",))
 
@@ -4266,14 +4204,14 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_push_retains_remote_only_skills_and_local_wins_same_name(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             for name, content in (("shared", "local-v2"), ("local-only", "local")):
-                target = skills.skills_root / name
+                target = self.managed_skill_path(skills, name)
                 target.mkdir(parents=True)
                 (target / "SKILL.md").write_text(content, encoding="utf-8")
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
             for name, content in (("shared", "remote-v1"), ("remote-only", "remote")):
-                target = remote.skills_root / name
+                target = self.managed_skill_path(remote, name)
                 target.mkdir(parents=True)
                 (target / "SKILL.md").write_text(content, encoding="utf-8")
             remote_snapshot = remote.snapshot()
@@ -4321,13 +4259,13 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_upload_merges_remote_tombstone_before_stale_local_content(self):
         with self.account_directory() as directory:
-            stale = SkillManager(directory / "codex", directory / "private", directory / "gemini")
-            stale_skill = stale.skills_root / "demo"
+            stale = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
+            stale_skill = self.managed_skill_path(stale, "demo")
             stale_skill.mkdir(parents=True)
             (stale_skill / "SKILL.md").write_text("stale", encoding="utf-8")
             stale.reconcile()
-            remote = SkillManager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
-            remote_skill = remote.skills_root / "demo"
+            remote = self.skill_manager(directory / "remote-codex", directory / "remote-private", directory / "remote-gemini")
+            remote_skill = self.managed_skill_path(remote, "demo")
             remote_skill.mkdir(parents=True)
             (remote_skill / "SKILL.md").write_text("remote", encoding="utf-8")
             remote.unmanage("demo")
@@ -4363,7 +4301,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_auto_update_config_round_trips_through_management_payload(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             result = cloud.update_config({
                 "server": cloud.config()["server"], "autoUpdate": {"enabled": True},
                 "webdav": {**{key: cloud.config()["webdav"][key] for key in ("enabled", "baseUrl", "username", "remoteRoot", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")}, "password": "", "encryptionPassphrase": ""},
@@ -4387,7 +4325,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_config_reload_consumes_raw_passphrase_and_clears_staging_field(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             config = json.loads(cloud.config_path.read_text(encoding="utf-8"))
             config["webdav"].update({"baseUrl": "https://example.test", "username": "user", "encryptionPassphrase": "edited outside the monitor"})
             cloud.config_path.write_text(json.dumps(config), encoding="utf-8")
@@ -4400,7 +4338,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_enabled_webdav_accepts_empty_passphrase_and_hash(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
 
             cloud.update_config({
                 "server": {"host": "127.0.0.1"},
@@ -4412,7 +4350,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_overwrite_preserves_root_contract_and_uploads_local_skills(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             cloud.update_config({"server": {"host": "127.0.0.1"}, "webdav": {"enabled": True, "baseUrl": "https://example.test", "username": "user", "password": "password", "remoteRoot": "root", "encryptionPassphrase": "", "skillsAutoUpload": True, "usageDataAutoSync": True, "allowOptimisticWrites": True}})
             client = mock.Mock()
 
@@ -4427,7 +4365,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_initial_control_password_rejects_old_default_and_can_only_be_set_once(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
 
             with self.assertRaisesRegex(CloudError, "other than 123456"):
                 cloud.initialize_control_password("123456")
@@ -4454,7 +4392,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_config_update_applies_secrets_immediately_and_rotates_remote_passphrase(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             old_hash = passphrase_hash("old passphrase", "https://old.example.test", "old-user")
             new_hash = passphrase_hash("new passphrase", "https://new.example.test", "new-user")
             old_box = CryptoBox(old_hash, CryptoBox.descriptor(old_hash))
@@ -4505,7 +4443,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_failed_passphrase_rotation_keeps_uploaded_payloads_without_rollback(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             old_hash = passphrase_hash("old passphrase", "https://example.test", "user")
             old_box = CryptoBox(old_hash, CryptoBox.descriptor(old_hash))
             stored = {"crypto.json": json.dumps(CryptoBox.descriptor(old_hash), separators=(",", ":")).encode()}
@@ -4574,7 +4512,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_unverified_conditional_writes_do_not_block_usage_sync(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             self.addCleanup(cloud.operation_queue.close)
             cloud._config["webdav"].update(enabled=True, allowOptimisticWrites=False)
             cloud._state["conditionalWritesVerified"] = False
@@ -4591,7 +4529,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             first = codex_home / "skills" / "first"
             first.mkdir(parents=True)
             (first / "SKILL.md").write_text("first", encoding="utf-8")
-            manager = SkillManager(codex_home, directory / "private", directory / "gemini")
+            manager = self.skill_manager(codex_home, directory / "private", directory / "gemini")
 
             self.assertEqual([item["name"] for item in manager.scan()], ["first"])
             second = codex_home / "skills" / "second"
@@ -4602,7 +4540,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_auto_push_waits_for_two_minutes_of_stable_content(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             cloud._config["webdav"]["enabled"] = True
             cloud._state["skills"]["localSha256"] = {"alpha": "base"}
@@ -4620,7 +4558,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_auto_push_tracks_each_skill_stability_window_separately(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             cloud._config["webdav"]["enabled"] = True
             cloud._state["skills"]["localSha256"] = {"alpha": "base-a", "beta": "base-b"}
@@ -4637,7 +4575,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_auto_push_respects_skills_auto_upload_setting(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             cloud._config["webdav"].update({"enabled": True, "skillsAutoUpload": False})
             cloud._state["skills"]["localSha256"] = {"alpha": "base"}
@@ -4654,7 +4592,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_auto_push_retries_without_limit_then_clears_failure_on_success(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, SimpleNamespace(lock=threading.RLock(), manifest={"cloudBindingEnabled": True, "accounts": []}))
             cloud._config["webdav"]["enabled"] = True
             cloud._observed_skill_hashes = {"alpha": "modified"}
@@ -4681,7 +4619,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_skill_edit_during_failed_upload_restarts_stability_window(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, SimpleNamespace(lock=threading.RLock(), manifest={"cloudBindingEnabled": True, "accounts": []}))
             cloud._config["webdav"]["enabled"] = True
             cloud._observed_skill_hashes = {"alpha": "before"}
@@ -4697,7 +4635,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_periodic_auto_fetch_refreshes_skills_and_account_candidates(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             cloud._last_auto_fetch_at = 0
 
@@ -4708,7 +4646,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_periodic_auto_fetch_waits_for_interval(self):
         with self.account_directory() as directory:
-            skills = SkillManager(directory / "codex", directory / "private", directory / "gemini")
+            skills = self.skill_manager(directory / "codex", directory / "private", directory / "gemini")
             cloud = CloudManager(directory / "private", skills, None)
             cloud._last_auto_fetch_at = 0
 
@@ -4875,7 +4813,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             manager = AccountManager(auth_path, root=Path(auth_path).parent / "accounts")
             manager.active_account()["cloud"] = {"state": "bound-local", "accountKey": "profile-key", "keyType": "opaque", "boundMachineId": "machine"}
             manager._save_manifest()
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), manager)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), manager)
             cloud._state["pendingAccountOperation"] = {"operation": "bind", "accountId": "ppl-pro", "accountKey": "profile-key", "revisionId": hashlib.sha256(data).hexdigest(), "etag": '"etag"'}
 
             with mock.patch.object(cloud, "delete_account_payloads", return_value={"deleted": True}) as delete:
@@ -4887,7 +4825,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
     def test_recovered_precommit_bind_does_not_replay_cloud_operation(self):
         with self.account_directory() as directory:
             accounts = SimpleNamespace(lock=threading.RLock(), manifest={"accounts": []}, bind_cloud_account=mock.Mock())
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), accounts)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), accounts)
             cloud._state["pendingAccountOperation"] = {"operation": "bind", "accountId": "intended-slot", "accountKey": "profile-key", "revisionId": "revision", "etag": '"etag"'}
 
             self.assertEqual(cloud.recover_account_transition(), "bind")
@@ -4900,7 +4838,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
             auth_path = directory / "auth.json"
             auth_path.write_text(json.dumps({"tokens": {"id_token": "stable-id-token", "refresh_token": "refresh-a"}}), encoding="utf-8")
             manager = AccountManager(auth_path, root=Path(auth_path).parent / "accounts")
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), manager)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), manager)
             first = cloud.usage_account_id("ppl-pro")
             manager.active_account()["label"] = "A completely different label"
             cloud._usage_account_ids.clear()
@@ -4912,7 +4850,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_bind_only_downloads_and_integrity_checks_account_file(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             state = {"version": 1, "accountKey": "key-a", "accountId": "acct-a"}
             client, box = SimpleNamespace(), SimpleNamespace()
             with mock.patch.object(cloud, "_connection", return_value=(client, box)), mock.patch.object(cloud, "_account_with", return_value=(state, b'{"tokens":{}}', '"etag"')) as download:
@@ -4923,7 +4861,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_release_accepts_matching_identity_on_opaque_binding_key(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             auth_data = json.dumps(self.account_auth("acct-a", "refresh-a")).encode()
             identity = auth_identity(parse_auth_bytes(auth_data))
             key = "opaque-key-from-another-system"
@@ -4938,7 +4876,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_release_creates_verified_remote_copy(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             auth_data = json.dumps(self.account_auth("acct-a", "refresh-a")).encode()
             identity = auth_identity(parse_auth_bytes(auth_data))
             key = "key-a"
@@ -4966,7 +4904,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_api_share_writes_opaque_identity_and_rejects_existing_copy(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             auth_data = json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-api"}).encode()
             identity = auth_identity(parse_auth_bytes(auth_data))
             identity_id = api_identity_id(identity)
@@ -4991,7 +4929,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_api_share_identity_scan_removes_stale_remote_cache_entries(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             cloud._state["remote"]["accounts"]["deleted-api"] = {"etag": '"old"', "state": {"accountKey": "deleted-api", "accountType": "api", "_apiIdentityId": "old"}}
 
             with mock.patch.object(cloud, "list_accounts", return_value=[]):
@@ -5001,7 +4939,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_cloud_release_accepts_empty_opaque_account(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             client = SimpleNamespace(ensure_directories=mock.Mock(), put=mock.Mock(return_value='"etag"'))
             box = SimpleNamespace(account_key=mock.Mock(), encrypt=lambda _purpose, payload: payload)
             verified = {"version": 1, "accountKey": "placeholder-key", "keyType": "opaque", "accountId": None, "ready": False, "authSha256": hashlib.sha256(b"{}").hexdigest()}
@@ -5015,7 +4953,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
     def test_recovered_release_finalizes_only_matching_verified_remote_revision(self):
         with self.account_directory() as directory:
             accounts = SimpleNamespace(lock=threading.RLock(), manifest={"accounts": []}, finalize_recovered_release=mock.Mock(), rollback_recovered_release=mock.Mock())
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), accounts)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), accounts)
             data = b"released-auth"
             revision = hashlib.sha256(data).hexdigest()
             cloud._state["pendingAccountOperation"] = {"operation": "release", "accountId": "local-a", "accountKey": "key-a", "revisionId": revision}
@@ -5057,7 +4995,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_usage_auto_sync_retries_failure_after_thirty_seconds(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             self.addCleanup(cloud.operation_queue.close)
             cloud._config["webdav"].update({"enabled": True, "usageDataAutoSync": True})
             cloud.configure_usage_sync(SimpleNamespace(buffer_status=lambda: {"nextUploadAt": 0}))
@@ -5072,7 +5010,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_usage_sync_schedule_checks_buffer_at_startup(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             self.addCleanup(cloud.operation_queue.close)
             cloud._state["usage"].update({"lastSuccessAt": "2030-01-01T00:00:00Z", "lastAttemptAt": "2030-01-01T00:30:00Z"})
             with mock.patch("monitor_cloud.time.monotonic", return_value=1000):
@@ -5083,7 +5021,7 @@ class MonitorCodexUsageTests(unittest.TestCase):
 
     def test_usage_sync_records_attempt_before_failure(self):
         with self.account_directory() as directory:
-            cloud = CloudManager(directory / "private", SkillManager(directory / "codex", directory / "private", directory / "gemini"), None)
+            cloud = CloudManager(directory / "private", self.skill_manager(directory / "codex", directory / "private", directory / "gemini"), None)
             cloud._usage_data = object()
             with mock.patch.object(cloud, "_connection", side_effect=CloudError("offline")):
                 with self.assertRaises(CloudError):
