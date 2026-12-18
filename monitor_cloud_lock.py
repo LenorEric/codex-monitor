@@ -23,8 +23,9 @@ def lock_error(message, http_status=None):
 
 
 class CloudAccessLock:
-    def __init__(self, client):
+    def __init__(self, client, *, use_native_lock=True):
         self.client = client
+        self.use_native_lock = bool(use_native_lock)
         self.owner = uuid.uuid4().hex
         self.etag = None
         self.expires_at = 0
@@ -100,6 +101,9 @@ class CloudAccessLock:
 
     @contextmanager
     def _native(self):
+        if not self.use_native_lock:
+            yield None, float("inf")
+            return
         started = time.monotonic()
         token = None
         try:

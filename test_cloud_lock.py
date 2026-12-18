@@ -379,3 +379,128 @@ class CloudLockTests(CloudContractFixture):
         self.assertTrue(any(item["event"] == "lease_renewed" for item in records))
         self.assertTrue(all(item["operationId"] == "parent-operation" for item in records))
         self.assertFalse(client.access_lock.worker.is_alive())
+
+    def test_disabled_native_lock_skips_lock_and_unlock_while_using_owner_lease(self):
+        client = self.client(useNativeLock=False)
+        client.acquire_file_lock()
+        self.assertEqual(self.record(), {"writing": 0, "owner": client.access_lock.owner, "expiresAt": self.clock.wall + 300})
+        client.put("payload", b"one")
+        self.assertEqual(self.record()["writing"], 1)
+        self.assertEqual(client.get("payload")[0], b"one")
+        self.clock.advance(240)
+        client.access_lock.renew()
+        self.assertEqual(self.record(), {"writing": 1, "owner": client.access_lock.owner, "expiresAt": self.clock.wall + 300})
+        client.release_file_lock()
+        self.assertEqual(self.record(), {"writing": 0})
+        self.assertFalse(any(method in {"LOCK", "UNLOCK"} for method, _, _ in self.calls))
+        self.assertIsNone(self.token)
+
+    def test_disabled_native_lock_respects_other_clients_native_lock_and_active_lease(self):
+        # Case A: Another client holds a native LOCK on sync-lock.json.
+        self.files[CLOUD_LOCK_PATH] = json.dumps({"writing": 0, "owner": "dead", "expiresAt": self.clock.wall - 1}).encode(), '"old"'
+        self.token = "opaquelocktoken:other"
+        self.tokens.add(self.token)
+        before = self.files[CLOUD_LOCK_PATH]
+        no_native = self.client(useNativeLock=False)
+        with self.assertRaises(CloudError) as blocked:
+            no_native.acquire_file_lock()
+        self.assertEqual(blocked.exception.http_status, 423)
+        self.assertEqual(blocked.exception.category, "lock")
+        self.assertFalse(no_native.access_lock.claimed)
+        self.assertEqual(self.files[CLOUD_LOCK_PATH], before)
+        self.assertEqual(self.token, "opaquelocktoken:other")
+        self.assertFalse(any(method in {"LOCK", "UNLOCK"} for method, _, _ in self.calls))
+
+        # Case B: Another client holds an active cooperative lease without a native lock.
+        self.tokens.clear()
+        self.token = None
+        self.files[CLOUD_LOCK_PATH] = json.dumps({"writing": 0, "owner": "other-owner", "expiresAt": self.clock.wall + 300}).encode(), '"active"'
+        self.calls.clear()
+        with self.assertRaises(CloudError) as busy:
+            self.client(useNativeLock=False).acquire_file_lock()
+        self.assertEqual(busy.exception.http_status, 423)
+        self.assertEqual(busy.exception.category, "lock")
+        self.assertFalse(any(method in {"LOCK", "UNLOCK", "PUT"} for method, _, _ in self.calls))
+
+        # Case C: A useNativeLock=False client holds an active lease; a native-lock client respects it, then acquires after release.
+        self.files[CLOUD_LOCK_PATH] = b'{"writing":0}', '"idle"'
+        first = self.client(useNativeLock=False)
+        first.acquire_file_lock()
+        second = self.client(useNativeLock=True)
+        self.calls.clear()
+        with self.assertRaises(CloudError) as peer_busy:
+            second.acquire_file_lock()
+        self.assertEqual(peer_busy.exception.http_status, 423)
+        self.assertEqual(peer_busy.exception.category, "lock")
+        self.assertFalse(any(method in {"LOCK", "UNLOCK", "PUT"} for method, _, _ in self.calls))
+        first.release_file_lock()
+        second_retry = self.client(useNativeLock=True)
+        second_retry.acquire_file_lock()
+        self.assertEqual(self.record()["owner"], second_retry.access_lock.owner)
+        second_retry.release_file_lock()
+
+        # Case D: While a useNativeLock=False client holds a lease, another client's native LOCK blocks renew/prepare/release cleanly.
+        for operation in ("renew", "prepare", "release"):
+            with self.subTest(operation=operation):
+                self.files[CLOUD_LOCK_PATH] = b'{"writing":0}', '"idle"'
+                holder = self.client(useNativeLock=False)
+                holder.acquire_file_lock()
+                snapshot = self.files[CLOUD_LOCK_PATH]
+                self.token = f"opaquelocktoken:peer-{operation}"
+                self.tokens.add(self.token)
+                with self.assertRaises(CloudError) as op_blocked:
+                    if operation == "renew":
+                        holder.access_lock.renew()
+                    elif operation == "prepare":
+                        holder.put("payload", b"blocked")
+                    else:
+                        holder.release_file_lock()
+                self.assertEqual(op_blocked.exception.http_status, 423)
+                self.assertEqual(op_blocked.exception.category, "lock")
+                self.assertEqual(self.files[CLOUD_LOCK_PATH], snapshot)
+                self.tokens.clear()
+                self.token = None
+                if operation != "release":
+                    holder.access_lock.stop.set()
+                    holder.access_lock.worker.join(2)
+
+    def test_use_native_lock_config_round_trip_and_ui(self):
+        from pathlib import Path
+        from monitor_dashboard import dashboard_cloud_status
+        manager = self.manager("config")
+        self.assertTrue(manager.config()["webdav"]["useNativeLock"])
+        self.assertTrue(manager.editable_config()["webdav"]["useNativeLock"])
+        self.assertTrue(manager.redacted_status()["webdav"]["useNativeLock"])
+        self.assertTrue(dashboard_cloud_status(manager.redacted_status())["webdav"]["useNativeLock"])
+
+        # Legacy config.json omitting useNativeLock defaults to True.
+        raw = json.loads(manager.config_path.read_text(encoding="utf-8"))
+        raw["webdav"].pop("useNativeLock", None)
+        manager.config_path.write_text(json.dumps(raw), encoding="utf-8")
+        reloaded = manager.reload_config()["config"]
+        self.assertTrue(reloaded["webdav"]["useNativeLock"])
+        self.assertTrue(manager.redacted_status()["webdav"]["useNativeLock"])
+
+        # Updating config with useNativeLock=False persists and updates queue generation.
+        base_webdav = {key: manager.config()["webdav"][key] for key in ("enabled", "baseUrl", "username", "remoteRoot", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")}
+        gen_before = manager._queue_generation()
+        updated = manager.update_config({"server": manager.config()["server"], "webdav": {**base_webdav, "useNativeLock": False}})
+        self.assertFalse(updated["config"]["webdav"]["useNativeLock"])
+        self.assertFalse(json.loads(manager.config_path.read_text(encoding="utf-8"))["webdav"]["useNativeLock"])
+        self.assertFalse(manager.redacted_status()["webdav"]["useNativeLock"])
+        self.assertFalse(dashboard_cloud_status(manager.redacted_status())["webdav"]["useNativeLock"])
+        self.assertNotEqual(manager._queue_generation(), gen_before)
+
+        # Omitting useNativeLock in update_config preserves the current setting.
+        preserved = manager.update_config({"server": manager.config()["server"], "webdav": base_webdav})
+        self.assertFalse(preserved["config"]["webdav"]["useNativeLock"])
+
+        # Non-boolean useNativeLock is rejected.
+        bad = json.loads(manager.config_path.read_text(encoding="utf-8"))
+        bad["webdav"]["useNativeLock"] = "false"
+        with self.assertRaisesRegex(CloudError, "Unsupported WebDAV config"):
+            manager._validate_config(bad)
+
+        html = Path("management.html").read_text(encoding="utf-8")
+        self.assertIn('id="webdavUseNativeLock" type="checkbox"', html)
+        self.assertIn('useNativeLock:document.getElementById("webdavUseNativeLock").checked', html)

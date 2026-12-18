@@ -132,8 +132,9 @@ class CloudContractFixture(unittest.TestCase):
         self.server.server_close()
         self.thread.join()
 
-    def client(self):
-        client = WebDavClient(self.config)
+    def client(self, **config_overrides):
+        config = {**self.config, **config_overrides} if config_overrides else self.config
+        client = WebDavClient(config)
         def stop():
             client.access_lock.stop.set()
             if client.access_lock.worker:

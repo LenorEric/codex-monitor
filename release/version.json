@@ -1,5 +1,5 @@
 {
-  "version": "1.7.11",
+  "version": "1.7.12",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
@@ -14,8 +14,8 @@
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
     },
     "management.html": {
-      "size": 96571,
-      "sha256": "8c1275e43d0e5057aa28aa103e9bc4ab7778164126908b368749cf276f1cb35d"
+      "size": 96834,
+      "sha256": "1c2671e36043b76a3268e09502acc3e3cf04ac873057b4821790e1959cb6ca2d"
     },
     "monitor_accounts.py": {
       "size": 76165,
@@ -46,16 +46,16 @@
       "sha256": "554863b4cf6fa9f2248722d4fe54f43bd417dc642a3bb460e778b649a53b67b9"
     },
     "monitor_cloud.py": {
-      "size": 99557,
-      "sha256": "37bea9b76e09817628972a9c5fb3536797621578a84d292c94bd59e3be034216"
+      "size": 100046,
+      "sha256": "00fe42ccd58bbdaa339d9272778831ba0a8d0e5c69c0de7ce9cca68cacc5c4db"
     },
     "monitor_cloud_contract.py": {
       "size": 2145,
       "sha256": "9be570d83b60af8f6bdd00bf71102f6cac460a537db383e0177c8cf55edbfe26"
     },
     "monitor_cloud_lock.py": {
-      "size": 11242,
-      "sha256": "2820367b9dc7335274ba3c5dee4b92a007524c238a4d2b4b8d1a78c62d5d1038"
+      "size": 11413,
+      "sha256": "403c400fd0547613c7ab50874045c8709a764cd25de1fbc2cd5f59cdb7567266"
     },
     "monitor_cloud_queue.py": {
       "size": 8020,
@@ -70,8 +70,8 @@
       "sha256": "869548880052f5ec6b3a19ecae77b36da91f5e54e298cb75d00bc6ea9035b007"
     },
     "monitor_dashboard.py": {
-      "size": 96258,
-      "sha256": "6d81368432721023358959d5a29b1a30606336397ab3a74b8882d66d25c8ca41"
+      "size": 96314,
+      "sha256": "3a9b938189d789910d63241a69842cd9d256d0adfeda7006397ade30883a3c07"
     },
     "monitor_delivery.py": {
       "size": 45283,
@@ -171,7 +171,7 @@
     },
     "version.json": {
       "size": 88,
-      "sha256": "ef1f9c27a73a350d8a00cd30bfa9088b7fd816fda192628d94e717d7effad324"
+      "sha256": "4f2216eaaea80b158e4f251fdf873bd6ad4b48eb3b3d6155a14b4a26b3cff61e"
     }
   }
 }

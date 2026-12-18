@@ -250,7 +250,7 @@ def dashboard_cloud_status(status: dict) -> dict:
     usage_sync = status.get("usageSync") or {}
     failure = auto_sync.get("failure")
     return {
-        "webdav": {key: webdav.get(key) for key in ("enabled", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")},
+        "webdav": {**{key: webdav.get(key) for key in ("enabled", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")}, "useNativeLock": webdav.get("useNativeLock", True)},
         "secretsConfigured": status.get("secretsConfigured") or {},
         "conditionalWritesVerified": bool(status.get("conditionalWritesVerified")),
         "optimisticWritesActive": bool(status.get("optimisticWritesActive")),

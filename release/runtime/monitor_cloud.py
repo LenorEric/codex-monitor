@@ -282,7 +282,8 @@ class WebDavClient:
         self._diagnostic_secrets += (token, self.authorization)
         self.transfers = []
         self.transfer_category = "metadata"
-        self.access_lock = CloudAccessLock(self)
+        self.use_native_lock = config.get("useNativeLock", True) is not False
+        self.access_lock = CloudAccessLock(self, use_native_lock=self.use_native_lock)
 
     def acquire_file_lock(self):
         self.access_lock.acquire()
@@ -465,7 +466,7 @@ class CloudManager:
 
     def _queue_generation(self):
         webdav = self._config.get("webdav", {})
-        return hashlib.sha256(json.dumps({key: webdav.get(key) for key in ("enabled", "baseUrl", "username", "password", "remoteRoot", "encryptionPassphraseHash", "allowOptimisticWrites")}, sort_keys=True).encode()).hexdigest()
+        return hashlib.sha256(json.dumps({**{key: webdav.get(key) for key in ("enabled", "baseUrl", "username", "password", "remoteRoot", "encryptionPassphraseHash", "allowOptimisticWrites")}, "useNativeLock": webdav.get("useNativeLock", True)}, sort_keys=True).encode()).hexdigest()
 
     def _queue_sanitize(self, value):
         if isinstance(value, Exception):
@@ -592,7 +593,7 @@ class CloudManager:
                 "saveRawQuotaResponses": False,
                 "webdav": {
                     "enabled": False, "baseUrl": "https://dav.jianguoyun.com/dav/", "username": "", "password": "", "remoteRoot": "codex-switch-sync", "encryptionPassphrase": "", "encryptionPassphraseHash": "",
-                    "skillsAutoUpload": True, "usageDataAutoSync": True, "allowOptimisticWrites": True,
+                    "skillsAutoUpload": True, "usageDataAutoSync": True, "allowOptimisticWrites": True, "useNativeLock": True,
                 },
             })
 
@@ -616,7 +617,7 @@ class CloudManager:
         if not isinstance(config, dict):
             raise CloudError("Unsupported WebDAV config", 500)
         webdav, control, server, auto_update = config.get("webdav"), config.get("control"), config.get("server"), config.get("autoUpdate")
-        if (config.get("version") != 1 or not isinstance(config.get("saveRawQuotaResponses", False), bool) or not isinstance(webdav, dict) or not isinstance(control, dict) or not isinstance(server, dict) or not isinstance(auto_update, dict) or not isinstance(auto_update.get("enabled"), bool) or control.get("password") != "" or webdav.get("encryptionPassphrase") != ""
+        if (config.get("version") != 1 or not isinstance(config.get("saveRawQuotaResponses", False), bool) or not isinstance(webdav, dict) or not isinstance(webdav.get("useNativeLock", True), bool) or not isinstance(control, dict) or not isinstance(server, dict) or not isinstance(auto_update, dict) or not isinstance(auto_update.get("enabled"), bool) or control.get("password") != "" or webdav.get("encryptionPassphrase") != ""
                 or not isinstance(control.get("passwordHash"), str) or len(control["passwordHash"]) > 1024 or not isinstance(control.get("passwordSalt"), str)
                 or not isinstance(control.get("cookieSecret"), str) or len(control["cookieSecret"]) < 32):
             raise CloudError("Unsupported WebDAV config", 500)
@@ -649,7 +650,7 @@ class CloudManager:
             "server": {"host": config["server"]["host"]},
             "autoUpdate": {"enabled": config["autoUpdate"]["enabled"]},
             "saveRawQuotaResponses": config.get("saveRawQuotaResponses", False),
-            "webdav": {key: webdav.get(key) for key in ("enabled", "baseUrl", "username", "remoteRoot", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")},
+            "webdav": {**{key: webdav.get(key) for key in ("enabled", "baseUrl", "username", "remoteRoot", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")}, "useNativeLock": webdav.get("useNativeLock", True)},
             "secretsConfigured": {"password": bool(webdav.get("password")), "encryptionPassphrase": bool(webdav.get("encryptionPassphraseHash")), "controlPassword": control_password_is_configured(config["control"])},
         }
 
@@ -724,6 +725,7 @@ class CloudManager:
                 "skillsAutoUpload": webdav_values.get("skillsAutoUpload") is True,
                 "usageDataAutoSync": webdav_values.get("usageDataAutoSync") is True,
                 "allowOptimisticWrites": webdav_values.get("allowOptimisticWrites") is True,
+                "useNativeLock": webdav_values.get("useNativeLock", current["webdav"].get("useNativeLock", True)) is True,
             },
         }
         password = webdav_values.get("password")
@@ -814,7 +816,7 @@ class CloudManager:
         config, error = self._config, self._config_error
         webdav = config.get("webdav", {})
         return {
-            "configPath": str(self.config_path), "webdav": {key: webdav.get(key) for key in ("enabled", "baseUrl", "username", "remoteRoot", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")},
+            "configPath": str(self.config_path), "webdav": {**{key: webdav.get(key) for key in ("enabled", "baseUrl", "username", "remoteRoot", "skillsAutoUpload", "usageDataAutoSync", "allowOptimisticWrites")}, "useNativeLock": webdav.get("useNativeLock", True)},
             "secretsConfigured": {"password": bool(webdav.get("password")), "encryptionPassphrase": bool(webdav.get("encryptionPassphraseHash"))},
             "conditionalWritesVerified": bool(self._state.get("conditionalWritesVerified")),
             "optimisticWritesActive": not bool(self._state.get("conditionalWritesVerified")), "skills": self._state.get("skills", {}), "error": error,
