@@ -872,3 +872,229 @@ test('Gemini display smoothing shaves <=6% drops within 15m and preserves reset/
   [40, 41, 40.2]
  );
 });
+
+test('single selected OpenAI account updates reset-time cards while keeping active Gemini and header pills',()=>{
+ const h=harness();
+ h.context.drawAll=h.drawAll;
+ const now=Math.floor(Date.now()/1000);
+ const start=new Date(2030,0,1).getTime()/1000;
+ const mkView=(used5,used7,reset5,reset7,stamp)=>({
+  quota:{'5h':reset5,'7d':reset7},tokens:[],legacy:[],
+  'usage:5h':[['q5',stamp,stamp,used5,1,1]],
+  'usage:7d':[['q7',stamp,stamp,used7,1,1]],
+  'chart:5h':[],'chart:7d':[]
+ });
+ const r5A=now+3600, r7A=now+86400, r5BLocal=now+7200, r7BLocal=now+172800, r5BMerged=now+10800, r7BMerged=now+259200, r5G=now+1800, r7G=now+43200;
+ const gem1='v3:antigravity:g1', gem2='v3:antigravity:g2';
+ const fixture={
+  epoch:'e',cursors:{local:0,merged:0,state:0},models:[],
+  state:{
+   accounts:{
+    activeAccountId:'slot-a',
+    items:[
+     {id:'slot-a',usageAccountId:'a',label:'Account A',displayLabel:'Account A',ready:true},
+     {id:'slot-b',usageAccountId:'b',label:'Account B',displayLabel:'Account B',ready:true}
+    ],
+    usageGroups:[{id:'a',label:'Account A'},{id:'b',label:'Account B'}]
+   },
+   antigravity:{
+    activeAccountId:gem1,
+    accounts:[
+     {id:gem1,label:'Gem 1',checkedAt:now-20,windows:{'5h':{usedPercent:33,resetAt:r5G},'7d':{usedPercent:11,resetAt:r7G}}},
+     {id:gem2,label:'Gem 2',checkedAt:now-15,windows:{'5h':{usedPercent:44,resetAt:r5G+600},'7d':{usedPercent:22,resetAt:r7G+600}}}
+    ]
+   }
+  },
+  accounts:[
+   {id:'a',label:'Account A',local:mkView(15,25,r5A,r7A,start+100),merged:mkView(15,25,r5A,r7A,start+100)},
+   {id:'b',label:'Account B',local:mkView(61,41,r5BLocal,r7BLocal,start+200),merged:mkView(77,55,r5BMerged,r7BMerged,start+300)},
+   {id:gem2,label:'Gem 2',local:mkView(44,22,r5G+600,r7G+600,start+150),merged:mkView(44,22,r5G+600,r7G+600,start+150)}
+  ]
+ };
+ h.context.fixture=fixture;
+ h.run('dataView="merged";selected="Date";selectedDate="2030-01-01";acceptBulk(fixture)');
+ const get=id=>h.elements.get(id);
+ assert.equal(get('usage5hValue').textContent,'15.0%');
+ assert.equal(get('usage5hGeminiValue').textContent,'33.0%');
+ assert.equal(get('top5h').textContent,'5h: 15%');
+ assert.equal(get('top7d').textContent,'7d: 25%');
+
+ // Click account B button to select only B
+ const btnB=get('eventAccounts').children.find(button=>button.dataset.accountId==='b');
+ assert.ok(btnB);
+ btnB.onclick();
+ assert.equal(get('usage5hValue').textContent,'77.0%');
+ assert.equal(get('usage7dValue').textContent,'55.0%');
+ assert.ok(get('time5hReset').textContent.includes(new Date(r5BMerged*1000).toLocaleString()));
+ assert.equal(h.run('lastUpdateTimestamp'),start+300);
+ assert.equal(get('usage5hGeminiValue').textContent,'33.0%');
+ assert.equal(get('usage7dGeminiValue').textContent,'11.0%');
+ assert.ok(get('time5hGeminiReset').textContent.includes(new Date(r5G*1000).toLocaleString()));
+ assert.equal(get('top5h').textContent,'5h: 15%');
+ assert.equal(get('top7d').textContent,'7d: 25%');
+
+ // 1-second timer update keeps account B's reset time
+ h.run('updateLastUpdateAge()');
+ assert.ok(get('time5hReset').textContent.includes(new Date(r5BMerged*1000).toLocaleString()));
+
+ // Switching dataView reflects B's local vs merged data
+ h.run('dataView="local";showBulkView()');
+ assert.equal(get('usage5hValue').textContent,'61.0%');
+ assert.equal(get('usage7dValue').textContent,'41.0%');
+ assert.ok(get('time5hReset').textContent.includes(new Date(r5BLocal*1000).toLocaleString()));
+ assert.equal(h.run('lastUpdateTimestamp'),start+200);
+
+ // Selecting 2 accounts reverts to active A + active G1
+ h.run('dataView="merged";selectedAccounts=new Set(["a","b"]);drawAll()');
+ assert.equal(get('usage5hValue').textContent,'15.0%');
+ assert.equal(get('usage5hGeminiValue').textContent,'33.0%');
+ assert.ok(get('time5hReset').textContent.includes(new Date(r5A*1000).toLocaleString()));
+
+ h.run('selectedAccounts=new Set(["b","'+gem2+'"]);drawAll()');
+ assert.equal(get('usage5hValue').textContent,'15.0%');
+ assert.equal(get('usage5hGeminiValue').textContent,'33.0%');
+
+ // Clearing back to All keeps active A + active G1
+ const btnAll=get('eventAccounts').children.find(button=>button.dataset.accountId==='all');
+ h.run('selectedAccounts=new Set(["b"]);drawAll()');
+ assert.equal(get('usage5hValue').textContent,'77.0%');
+ btnAll.onclick();
+ assert.equal(get('usage5hValue').textContent,'15.0%');
+ assert.equal(get('usage5hGeminiValue').textContent,'33.0%');
+});
+
+test('single selected Gemini account replaces Gemini side while keeping active OpenAI',()=>{
+ const h=harness();
+ h.context.drawAll=h.drawAll;
+ const now=Math.floor(Date.now()/1000);
+ const start=new Date(2030,0,1).getTime()/1000;
+ const mkView=(used5,used7,reset5,reset7,stamp)=>({
+  quota:{'5h':reset5,'7d':reset7},tokens:[],legacy:[],
+  'usage:5h':[['q5',stamp,stamp,used5,1,1]],
+  'usage:7d':[['q7',stamp,stamp,used7,1,1]],
+  'chart:5h':[],'chart:7d':[]
+ });
+ const r5A=now+3600, r7A=now+86400, r5G1=now+1200, r7G1=now+40000, r5G2=now+5000, r7G2=now+90000, r5G2Newer=now+6500, r7G2Newer=now+95000, r5GCloud=now+4200, r7GCloud=now+80000;
+ const gem1='v3:antigravity:g1', gem2='v3:antigravity:g2', gemCloud='v3:antigravity:cloud';
+ const fixture={
+  epoch:'e',cursors:{local:0,merged:0,state:0},models:[],
+  state:{
+   accounts:{
+    activeAccountId:'slot-a',
+    items:[{id:'slot-a',usageAccountId:'a',label:'Account A',displayLabel:'Account A',ready:true}],
+    usageGroups:[{id:'a',label:'Account A'}]
+   },
+   antigravity:{
+    activeAccountId:gem1,
+    accounts:[
+     {id:gem1,label:'Gem 1',checkedAt:now-20,windows:{'5h':{usedPercent:18,resetAt:r5G1},'7d':{usedPercent:9,resetAt:r7G1}}},
+     {id:gem2,label:'Gem 2',checkedAt:start+100,windows:{'5h':{usedPercent:52,resetAt:r5G2},'7d':{usedPercent:31,resetAt:r7G2}}}
+    ]
+   }
+  },
+  accounts:[
+   {id:'a',label:'Account A',local:mkView(20,30,r5A,r7A,start+100),merged:mkView(20,30,r5A,r7A,start+100)},
+   {id:gem2,label:'Gem 2',local:mkView(52,31,r5G2,r7G2,start+50),merged:mkView(68,42,r5G2Newer,r7G2Newer,start+300)},
+   {id:gemCloud,label:'Gem Cloud',local:mkView(81,49,r5GCloud,r7GCloud,start+250),merged:mkView(81,49,r5GCloud,r7GCloud,start+250)}
+  ]
+ };
+ h.context.fixture=fixture;
+ h.run('dataView="local";selected="Date";selectedDate="2030-01-01";acceptBulk(fixture)');
+ const get=id=>h.elements.get(id);
+
+ // Profile in status.antigravity.accounts is newer than local transport (start+100 > start+50)
+ h.run('selectedAccounts=new Set(["'+gem2+'"]);drawAll()');
+ assert.equal(get('usage5hValue').textContent,'20.0%');
+ assert.ok(get('time5hReset').textContent.includes(new Date(r5A*1000).toLocaleString()));
+ assert.equal(get('usage5hGeminiValue').textContent,'52.0%');
+ assert.ok(get('time5hGeminiReset').textContent.includes(new Date(r5G2*1000).toLocaleString()));
+ assert.equal(h.run('lastGeminiUpdateTimestamp'),start+100);
+ h.run('updateLastUpdateAge()');
+ assert.ok(get('time5hGeminiReset').textContent.includes(new Date(r5G2*1000).toLocaleString()));
+
+ // Merged transport is newer than profile (start+300 > start+100)
+ h.run('dataView="merged";showBulkView()');
+ assert.equal(get('usage5hValue').textContent,'20.0%');
+ assert.equal(get('usage5hGeminiValue').textContent,'68.0%');
+ assert.ok(get('time5hGeminiReset').textContent.includes(new Date(r5G2Newer*1000).toLocaleString()));
+ assert.equal(h.run('lastGeminiUpdateTimestamp'),start+300);
+
+ // Cloud-synced Gemini account only in transportAccounts
+ h.run('selectedAccounts=new Set(["'+gemCloud+'"]);drawAll()');
+ assert.equal(get('usage5hValue').textContent,'20.0%');
+ assert.equal(get('usage5hGeminiValue').textContent,'81.0%');
+ assert.ok(get('time5hGeminiReset').textContent.includes(new Date(r5GCloud*1000).toLocaleString()));
+ assert.equal(h.run('lastGeminiUpdateTimestamp'),start+250);
+ h.run('updateLastUpdateAge()');
+ assert.ok(get('time5hGeminiReset').textContent.includes(new Date(r5GCloud*1000).toLocaleString()));
+});
+
+test('single selected OpenAI account handles API account visibility edge cases',()=>{
+ const widget5h={hidden:false,dataset:{liveQuota:'5h'}};
+ const widget7d={hidden:false,dataset:{liveQuota:'7d'}};
+ const chartWidget={hidden:false,dataset:{}};
+ const h=harness();
+ h.context.drawAll=h.drawAll;
+ h.context.document.querySelectorAll=selector=>{
+  if(selector==='[data-live-quota]')return [widget5h,widget7d];
+  if(selector==='[data-quota-widget]')return [widget5h,widget7d,chartWidget];
+  return [];
+ };
+ const now=Math.floor(Date.now()/1000);
+ const start=new Date(2030,0,1).getTime()/1000;
+ const mkView=(used5,used7,reset5,reset7,stamp)=>({
+  quota:{'5h':reset5,'7d':reset7},tokens:[],legacy:[],
+  'usage:5h':[['q5',stamp,stamp,used5,1,1]],
+  'usage:7d':[['q7',stamp,stamp,used7,1,1]],
+  'chart:5h':[],'chart:7d':[]
+ });
+ const gem1='v3:antigravity:g1';
+
+ // Case 1: Active account is API, selected single account is subscription OpenAI
+ const fixtureApiActive={
+  epoch:'e',cursors:{local:0,merged:0,state:0},models:[],
+  state:{
+   accounts:{
+    activeAccountId:'slot-api',
+    items:[
+     {id:'slot-api',usageAccountId:'api-1',label:'API',displayLabel:'API',ready:true,isApiAccount:true},
+     {id:'slot-sub',usageAccountId:'sub-1',label:'Sub',displayLabel:'Sub',ready:true,isApiAccount:false}
+    ],
+    usageGroups:[{id:'api-1',label:'API'},{id:'sub-1',label:'Sub'}]
+   },
+   antigravity:{
+    activeAccountId:gem1,
+    accounts:[{id:gem1,label:'Gem 1',checkedAt:now-20,windows:{'5h':{usedPercent:25,resetAt:now+1800}}}]
+   }
+  },
+  accounts:[
+   {id:'api-1',label:'API',local:{quota:{},tokens:[['t',start+100,[[0,'default',1,0,0,0,100000000]]]],legacy:[],'usage:5h':[],'usage:7d':[],'chart:5h':[],'chart:7d':[]},
+    merged:{quota:{},tokens:[['t',start+100,[[0,'default',1,0,0,0,100000000]]]],legacy:[],'usage:5h':[],'usage:7d':[],'chart:5h':[],'chart:7d':[]}},
+   {id:'sub-1',label:'Sub',local:mkView(48,62,now+3600,now+86400,start+200),merged:mkView(48,62,now+3600,now+86400,start+200)}
+  ]
+ };
+ fixtureApiActive.models=['m'];
+ h.context.fxApiActive=fixtureApiActive;
+ h.run('dataView="merged";selected="Date";selectedDate="2030-01-01";acceptBulk(fxApiActive)');
+ assert.equal(widget5h.hidden,false);
+ assert.equal(widget7d.hidden,true);
+ assert.equal(chartWidget.hidden,true);
+ h.run('selectedAccounts=new Set(["sub-1"]);drawAll()');
+ assert.equal(widget5h.hidden,false);
+ assert.equal(widget7d.hidden,false);
+ assert.equal(h.elements.get('usage5hValue').textContent,'48.0%');
+ assert.equal(h.elements.get('usage7dValue').textContent,'62.0%');
+ assert.equal(h.elements.get('usage5hGeminiValue').textContent,'25.0%');
+
+ // Case 2: Active account is subscription, selected single account is API
+ const fixtureSubActive=JSON.parse(JSON.stringify(fixtureApiActive));
+ fixtureSubActive.state.accounts.activeAccountId='slot-sub';
+ h.context.fxSubActive=fixtureSubActive;
+ h.run('selectedAccounts=new Set(["api-1"]);acceptBulk(fxSubActive)');
+ assert.equal(widget5h.hidden,false);
+ assert.equal(widget7d.hidden,true);
+ assert.equal(chartWidget.hidden,false);
+ assert.equal(h.elements.get('usage5hValue').textContent,'N/A');
+ assert.equal(h.elements.get('usage7dValue').textContent,'N/A');
+ assert.equal(h.elements.get('usage5hGeminiValue').textContent,'25.0%');
+});

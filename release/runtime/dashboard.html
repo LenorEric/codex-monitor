@@ -254,9 +254,61 @@ function eventTimestamp(p){
   const parsed=(typeof p.checkedAt==="number"?p.checkedAt*1000:Date.parse(p.checkedAt||""))/1000;
   return Number.isFinite(parsed)?parsed:null;
 }
+const GEMINI_ACCOUNT_PREFIX="v3:antigravity:";
+const isGeminiAccount=accountId=>String(accountId||"").startsWith(GEMINI_ACCOUNT_PREFIX);
 function activeGeminiQuota(status){
   const gemini=status?.antigravity;
   return gemini?.accounts?.find(account=>account.id===gemini.activeAccountId);
+}
+function singleSelectedAccountId(){
+  return selectedAccounts.size===1?[...selectedAccounts][0]:null;
+}
+function transportQuotaSample(accountId){
+  const state=transportAccounts.get(accountId)?.[dataView];
+  if(!state)return null;
+  const windows={};let checkedAt=0;
+  for(const window of ["5h","7d"]){
+    const rows=[...state["usage:"+window].values()].filter(row=>Number.isFinite(row[3])).sort((a,b)=>a[2]-b[2]||a[1]-b[1]||a[3]-b[3]);
+    const last=rows.at(-1);
+    if(last){
+      windows[window]={usedPercent:last[3],resetAt:state.quota?.[window]??null,multiplier:last[4]};
+      checkedAt=Math.max(checkedAt,last[2]);
+    }
+  }
+  return Object.keys(windows).length?{checkedAt,windows}:null;
+}
+function accountStatusByUsageId(status,usageId){
+  const statuses=status?.accountStatuses||bulkData?.state?.accountStatuses;
+  if(!statuses||!usageId)return null;
+  const matchingItems=(status?.accounts?.items||[]).filter(item=>(item.usageAccountId||item.id)===usageId);
+  const candidates=(matchingItems.length?matchingItems.map(item=>statuses[item.id]):[statuses[usageId]]).filter(Boolean);
+  if(!candidates.length)return null;
+  return candidates.reduce((best,candidate)=>(eventTimestamp(candidate?.lastSample||{})??-1)>(eventTimestamp(best?.lastSample||{})??-1)?candidate:best);
+}
+function resolvedOpenAIQuota(status){
+  const items=status?.accounts?.items||[], activeItem=items.find(account=>account.id===status?.accounts?.activeAccountId)||null;
+  const onlyId=singleSelectedAccountId();
+  if(!onlyId||isGeminiAccount(onlyId))return {lastSample:status?.lastSample??null,display:status?.display||{},isApiAccount:Boolean(activeItem?.isApiAccount),overridden:false};
+  const resolvedId=items.find(account=>account.id===onlyId)?.usageAccountId||onlyId;
+  const matchingItems=items.filter(account=>(account.usageAccountId||account.id)===resolvedId);
+  if(matchingItems.length>0&&matchingItems.every(account=>Boolean(account.isApiAccount)))return {lastSample:null,display:{},isApiAccount:true,overridden:true};
+  if(activeItem&&(activeItem.usageAccountId||activeItem.id)===resolvedId)return {lastSample:status?.lastSample??null,display:status?.display||{},isApiAccount:false,overridden:true};
+  if(transportAccounts.get(resolvedId)?.[dataView])return {lastSample:transportQuotaSample(resolvedId),display:{},isApiAccount:false,overridden:true};
+  const cached=accountStatusByUsageId(status,resolvedId);
+  return {lastSample:cached?.lastSample??null,display:cached?.display||{},isApiAccount:false,overridden:true};
+}
+function resolvedGeminiQuota(status){
+  const onlyId=singleSelectedAccountId();
+  if(!onlyId||!isGeminiAccount(onlyId))return activeGeminiQuota(status);
+  const profile=status?.antigravity?.accounts?.find(account=>account.id===onlyId)||null;
+  const transport=transportQuotaSample(onlyId);
+  if(!transport)return profile;
+  if(!profile)return {id:onlyId,checkedAt:transport.checkedAt,windows:transport.windows};
+  const profileTs=eventTimestamp({checkedAt:profile.checkedAt})??0;
+  return transport.checkedAt>profileTs?{id:onlyId,checkedAt:transport.checkedAt,windows:transport.windows}:profile;
+}
+function updateLiveQuotaVisibility(status,openai=resolvedOpenAIQuota(status),gemini=resolvedGeminiQuota(status)){
+  document.querySelectorAll("[data-live-quota]").forEach(widget=>widget.hidden=openai.isApiAccount&&!geminiQuotaWindow(gemini,widget.dataset.liveQuota));
 }
 function geminiQuotaWindow(account,label){
   const window=account?.windows?.[label];
@@ -613,7 +665,8 @@ function renderAccounts(accounts){
   select.replaceChildren(...(accounts.items||[]).map(account=>{const option=document.createElement("option");option.value=account.id;option.textContent=`${account.displayLabel||account.label}${account.ready?account.pollError?" (poll failed)":"":" (sign in required)"}`;return option}));
   select.value=accounts.activeAccountId||"";
   const active=(accounts.items||[]).find(account=>account.id===accounts.activeAccountId), detail=document.getElementById("accountDetail"), banner=document.getElementById("accountBanner");
-  document.querySelectorAll("[data-quota-widget]").forEach(widget=>widget.hidden=Boolean(active?.isApiAccount)&&!geminiQuotaWindow(activeGeminiQuota(currentStatus),widget.dataset.liveQuota));
+  document.querySelectorAll("[data-quota-widget]").forEach(widget=>{if(!widget.dataset?.liveQuota)widget.hidden=Boolean(active?.isApiAccount)});
+  updateLiveQuotaVisibility(currentStatus);
   detail.textContent="";
   const accountError=accounts.error||"", accountMessage=accounts.message||"", awaitingLogin=Boolean(accounts.awaitingLogin), loginDetail=`${active?.label||"New account"} is waiting for login. Run Codex login in a new or restarted terminal; auth.json will be captured automatically.`;
   if(accountError&&accountError!==lastAccountError)showMessage("Account Action Failed",`The requested account change was not completed: ${accountError}`,messageDetailReport("Account action","Failed",[{name:"Requested account change",status:"failed",detail:accountError}],["The previous account state was preserved when rollback was required."]),"error");
@@ -668,21 +721,29 @@ function applyCurrentStatus(status){
   currentStatus=status;payload={...payload,accounts:status.accounts,lastSample:status.lastSample,display:status.display};
   renderCurrentStatus(status);
 }
-function renderCurrentStatus(status){
-  const latest=pointFromSample(status.lastSample), display=status.display||{}, displayWindows=display.windows||{}, gemini=activeGeminiQuota(status);
-  if(status.accounts){payload.accounts=status.accounts;renderAccounts(payload.accounts)}
+function renderQuotaCards(status){
+  if(!status)return;
+  const openai=resolvedOpenAIQuota(status), latest=pointFromSample(openai.lastSample), display=openai.display||{}, displayWindows=display.windows||{}, gemini=resolvedGeminiQuota(status);
+  updateLiveQuotaVisibility(status,openai,gemini);
   for(const [label,key,period] of quotaCardWindows){
     const window=geminiQuotaWindow(gemini,label);
-    document.getElementById(`top${label}`).textContent=`${label}: ${displayWindows[label]?.usageText??pct(latest?.[key]?.raw)}`;
     updateQuotaWindowTime(label,period,latest?.[key]?.resetAt,displayWindows[label],window);
     renderQuotaProgress(`usage${label}`,latest?.[key]?.raw,window?.usedPercent,Boolean(window));
   }
-  lastUpdateTimestamp=!payload.accounts?.awaitingLogin&&latest?(display.percentCheckedAt||latest.checkedAt):null;
+  lastUpdateTimestamp=(!payload.accounts?.awaitingLogin||openai.overridden)&&latest?(display.percentCheckedAt||latest.checkedAt):null;
   lastGeminiUpdateTimestamp=quotaCardWindows.some(([label])=>geminiQuotaWindow(gemini,label))?gemini.checkedAt:null;
   document.getElementById("status").textContent=lastUpdateTimestamp||lastGeminiUpdateTimestamp?quotaLastUpdateText()
     :payload.accounts?.awaitingLogin?"Remote usage polling is paused until Codex login completes."
-    :payload.accounts?.items?.find(account=>account.id===payload.accounts.activeAccountId)?.isApiAccount?"Tracking API token usage from Codex sessions."
+    :openai.isApiAccount?"Tracking API token usage from Codex sessions."
     :payload.accounts?.activeAccountId?"Refreshing account usage…":"No valid delta pairs yet. Keep this page open while polling.";
+}
+function renderCurrentStatus(status){
+  const activeLatest=pointFromSample(status.lastSample), activeDisplayWindows=(status.display||{}).windows||{};
+  if(status.accounts){payload.accounts=status.accounts;renderAccounts(payload.accounts)}
+  for(const [label,key] of quotaCardWindows){
+    document.getElementById(`top${label}`).textContent=`${label}: ${activeDisplayWindows[label]?.usageText??pct(activeLatest?.[key]?.raw)}`;
+  }
+  renderQuotaCards(status);
 }
 function quotaLastUpdateText(){
   const age=timestamp=>timestamp?secondsAgo(timestamp):"N/A";
@@ -691,9 +752,9 @@ function quotaLastUpdateText(){
 function updateLastUpdateAge(){
   if(document.hidden||!(lastUpdateTimestamp||lastGeminiUpdateTimestamp))return;
   document.getElementById("status").textContent=quotaLastUpdateText();
-  const gemini=activeGeminiQuota(currentStatus);
+  const openai=resolvedOpenAIQuota(currentStatus), gemini=resolvedGeminiQuota(currentStatus);
   for(const [label,,period] of quotaCardWindows){
-    updateQuotaWindowTime(label,period,currentStatus?.lastSample?.windows?.[label]?.resetAt,currentStatus?.display?.windows?.[label],geminiQuotaWindow(gemini,label));
+    updateQuotaWindowTime(label,period,openai.lastSample?.windows?.[label]?.resetAt,openai.display?.windows?.[label],geminiQuotaWindow(gemini,label));
   }
 }
 function showRefreshError(error){
@@ -804,9 +865,7 @@ function showBulkView(){
   const status={...(bulkData.state||{}),accountStatuses:undefined};
   const active=status.accounts?.items?.find(item=>item.id===status.accounts.activeAccountId),state=transportAccounts.get(active?.usageAccountId)?.[dataView];
   if(state&&!active.isApiAccount){
-    const windows={};let checkedAt=0;
-    for(const window of ["5h","7d"]){const rows=[...state["usage:"+window].values()].filter(row=>Number.isFinite(row[3])).sort((a,b)=>a[2]-b[2]),last=rows.at(-1);if(last){windows[window]={usedPercent:last[3],resetAt:state.quota[window],multiplier:last[4]};checkedAt=Math.max(checkedAt,last[2])}}
-    status.lastSample={checkedAt,windows};status.display={};
+    status.lastSample=transportQuotaSample(active.usageAccountId)||{checkedAt:0,windows:{}};status.display={};
   }
   payload=next;historyScope=`${dataView}:${selected}:${selectedDate}`;applyCurrentStatus(status);document.getElementById("historyStatus").textContent="";drawAll(true);
 }
@@ -1656,6 +1715,7 @@ function drawAll(animate=false){
   const costRows=recorded(payload.costTime||[]).filter(row=>costBounds&&row.timestamp>=costBounds[0]&&(selected==="Date"?row.timestamp<costBounds[1]:row.timestamp<=costBounds[1]));
   updateModelControls([...fiveInRange,...sevenInRange,...costRows]);
   updateAccountControls([...fiveInRange,...sevenInRange,...quotaInRange.filter(row=>selected!=="Date"||eventTimestamp(row)<costBounds[1]),...costRows]);
+  renderQuotaCards(currentStatus);
   const five=modelFilteredEvents(accountFilteredEvents(fiveInRange)), seven=modelFilteredEvents(accountFilteredEvents(sevenInRange)), quota=accountFilteredQuotaPoints(quotaInRange);
   const selectedTokenSessions=accountFilteredEvents(tokenSessions);
   updateTokenSummary(selectedTokenSessions);
