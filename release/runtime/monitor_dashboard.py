@@ -572,9 +572,13 @@ class UsageDashboardState:
             control_password_configured = control_password_is_configured(self.cloud.config()["control"])
             processing = {"ingestion": dict(self.usage_data.index.metrics), "projection": {}}
             antigravity = self.antigravity.snapshot() if hasattr(self, "antigravity") else {}
+            full_reset_expiries = self.banked_resets.full_reset_expiries() if hasattr(self, "banked_resets") else {}
             return {
-                "revision": _dashboard_revision({"sample": sample, "accountStatuses": {key: value["lastSample"] for key, value in account_statuses.items()}, "accounts": accounts, "error": self.last_error, "controlPasswordConfigured": control_password_configured, "processing": processing, "antigravity": antigravity}),
+                "revision": _dashboard_revision({"sample": sample, "accountStatuses": {key: value["lastSample"] for key, value in account_statuses.items()}, "accounts": accounts,
+                                                 "error": self.last_error, "controlPasswordConfigured": control_password_configured, "processing": processing,
+                                                 "antigravity": antigravity, "fullResetExpiries": full_reset_expiries}),
                 "antigravity": antigravity,
+                "fullResetExpiries": full_reset_expiries,
                 "controlPasswordConfigured": control_password_configured,
                 "lastSample": sample,
                 "display": dashboard_display(last_sample),

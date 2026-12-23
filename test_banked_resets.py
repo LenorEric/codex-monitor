@@ -33,7 +33,7 @@ class BankedResetTests(unittest.TestCase):
         worker = BankedResets(self.state, self.path, lambda: self.now)
         worker._headers = Mock(return_value=({}, auth_fingerprint(b"{}")))
         worker._request = Mock(return_value={"available_count": 1, "credits": [
-            {"id": "credit", "reset_type": "codex_rate_limits", "status": "available", "expires_at": self.expires}
+            {"id": "credit", "reset_type": "codex_rate_limits", "status": "available", "expires_at": self.expires, "title": "Full reset (Weekly + 5 hr)"}
         ]})
         return worker
 
@@ -41,7 +41,7 @@ class BankedResetTests(unittest.TestCase):
         self.worker.configure("duplicate", True)
         self.worker.tick()
         self.worker._request.assert_called_once_with("GET", BANKED_RESETS_ENDPOINT, {})
-        self.worker._headers.assert_called_once_with("active", "shared", force_refresh=False)
+        self.worker._headers.assert_called_once_with("active", "shared", force_refresh=False, require_enabled=False)
         self.worker._request.reset_mock()
 
     def observe(self, offset, short=20, weekly=10):
@@ -55,10 +55,7 @@ class BankedResetTests(unittest.TestCase):
             "secondary_window": {"limit_window_seconds": 604800, "used_percent": weekly, "reset_at": self.reset},
         }}
 
-    def test_disabled_and_inventory_backoff_survives_restart(self):
-        self.worker.tick()
-        self.worker._request.assert_not_called()
-        self.worker.configure("active", True)
+    def test_inventory_backoff_survives_restart_with_auto_reset_off(self):
         self.worker._request.side_effect = UsageNetworkError("offline")
         for wait in (15, 15, 43200):
             self.worker.tick()
@@ -71,6 +68,25 @@ class BankedResetTests(unittest.TestCase):
         self.assertEqual(self.worker.records["shared"]["lastSuccess"], self.now)
         self.assertEqual(self.worker.tick(), 86400)
 
+    def test_full_reset_expiries_are_read_with_auto_reset_off(self):
+        legacy = {"credits": {"legacy": self.expires}}
+        self.worker._save("shared", legacy)
+        self.assertEqual(self.worker.full_reset_expiries(), {})
+        payload = self.worker._request.return_value
+        payload["credits"].extend(
+            payload["credits"][0] | {"id": str(index), "title": title, "expires_at": self.expires - index}
+            for index, title in enumerate(("Partial reset", None, 1, "full reset"), start=1)
+        )
+        self.assertEqual(self.worker.tick(), 0)
+        self.worker._request.assert_called_once_with("GET", BANKED_RESETS_ENDPOINT, {})
+        self.assertEqual(self.new_worker().full_reset_expiries(), {"shared": [self.expires]})
+        self.assertFalse(self.worker.enabled("shared"))
+        self.observe(3500)
+        self.worker.tick()
+        self.assertEqual(self.worker._request.call_count, 1)
+        self.now = self.expires
+        self.assertEqual(self.worker.full_reset_expiries(), {})
+
     def test_stable_weekly_only_window_redeems_at_start_of_final_hour(self):
         self.enable_with_credit()
         for offset in range(-900, 1, 180):
@@ -82,6 +98,7 @@ class BankedResetTests(unittest.TestCase):
         self.assertEqual(calls[1].args[:2], ("POST", BANKED_RESETS_ENDPOINT + "/consume"))
         self.assertEqual(calls[1].args[3]["credit_id"], "credit")
         self.assertEqual(self.worker.records["shared"]["credits"], {})
+        self.assertEqual(self.worker.full_reset_expiries(), {})
         self.state.refresh_quota_after_banked_reset.assert_called_once_with("shared")
 
     def test_change_defers_until_five_minutes_and_network_retry_reuses_key(self):
@@ -99,7 +116,7 @@ class BankedResetTests(unittest.TestCase):
         self.assertEqual(len(posts), 2)
         self.assertEqual(posts[0], posts[1])
 
-    def test_weekly_condition_is_rechecked_and_disable_stops_detection(self):
+    def test_weekly_condition_is_rechecked_and_disable_leaves_inventory_polling(self):
         self.enable_with_credit()
         self.observe(3300)
         self.worker._request.return_value = self.quota(weekly=1)
@@ -109,7 +126,7 @@ class BankedResetTests(unittest.TestCase):
         self.worker.configure("duplicate", False)
         self.now += 86400
         self.worker.tick()
-        self.worker._request.assert_not_called()
+        self.worker._request.assert_called_once_with("GET", BANKED_RESETS_ENDPOINT, {})
 
     def test_provider_decline_waits_for_a_change_in_quota(self):
         self.enable_with_credit()

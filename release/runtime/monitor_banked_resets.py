@@ -25,6 +25,7 @@ def read_credits(payload):
     if not isinstance(rows, list):
         raise UsageError("Invalid banked reset list")
     credits = {}
+    full_ids = []
     for row in rows:
         if not isinstance(row, dict):
             raise UsageError("Invalid banked reset entry")
@@ -37,7 +38,9 @@ def read_credits(payload):
                 raise UsageError("Invalid banked reset expiry")
             if expires is not None:
                 credits[credit_id] = expires
-    return credits if payload["available_count"] else {}
+                if isinstance(row.get("title"), str) and "Full" in row["title"]:
+                    full_ids.append(credit_id)
+    return (credits, full_ids) if payload["available_count"] else ({}, [])
 
 
 class BankedResets:
@@ -60,6 +63,20 @@ class BankedResets:
         with self.accounts.lock:
             return self.records.get(identity, {}).get("enabled") is True
 
+    def full_reset_expiries(self):
+        with self.accounts.lock:
+            now = self.clock()
+            result = {}
+            for profile in self._profiles():
+                identity = self._eligible_identity(profile)
+                if not identity or identity in result:
+                    continue
+                record = self.records.get(identity, {})
+                credits = record.get("credits", {})
+                if expiries := sorted({credits[credit] for credit in record.get("fullResetCreditIds", []) if credits.get(credit, 0) > now}):
+                    result[identity] = expiries
+            return result
+
     def _save(self, identity, record):
         records = self.records | {identity: record}
         write_json(self.path, records)
@@ -73,6 +90,11 @@ class BankedResets:
     def _identity(self, profile):
         if profile and profile.get("ready") and profile.get("accountType") != "api" and (profile.get("identity") or {}).get("accountId"):
             return self.state.cloud.usage_account_id(profile["id"])
+        return None
+
+    def _eligible_identity(self, profile):
+        if profile and not self.state.cloud.account_transition_targets(profile["id"]):
+            return self._identity(profile)
         return None
 
     def configure(self, slot, enabled):
@@ -89,11 +111,11 @@ class BankedResets:
         self.event.set()
         return {"enabled": enabled}
 
-    def _headers(self, slot, identity, *, force_refresh=False):
+    def _headers(self, slot, identity, *, force_refresh=False, require_enabled=True):
         # Serialize credential refresh with switches and validate both the slot and live login.
         with self.accounts.lock:
             profile = self.accounts._find(slot)
-            if self._identity(profile) != identity or not self.enabled(identity) or self.state.cloud.account_transition_targets(slot):
+            if self._eligible_identity(profile) != identity or (require_enabled and not self.enabled(identity)):
                 raise UsageError("Account changed")
             path = self.accounts.auth_path if slot == self.accounts.manifest.get("activeAccountId") else self.accounts._account_path(slot)
             data = path.read_bytes()
@@ -119,12 +141,14 @@ class BankedResets:
     def _poll(self, identity, slot, label):
         try:
             with self.accounts.lock:
-                force_refresh = self.records[identity].get("forceRefresh", False)
-            headers, _ = self._headers(slot, identity, force_refresh=force_refresh)
-            credits = read_credits(self._request("GET", BANKED_RESETS_ENDPOINT, headers))
+                force_refresh = self.records.get(identity, {}).get("forceRefresh", False)
+            headers, _ = self._headers(slot, identity, force_refresh=force_refresh, require_enabled=False)
+            credits, full_ids = read_credits(self._request("GET", BANKED_RESETS_ENDPOINT, headers))
         except (UsageError, OSError, ValueError) as exc:
             with self.accounts.lock:
-                record = self.records[identity]
+                if self._eligible_identity(self.accounts._find(slot)) != identity:
+                    return
+                record = self.records.get(identity, {})
                 failures = record.get("failures", 0) + 1
                 self._save(identity, record | {"failures": failures % 3, "nextPoll": self.clock() + (15 if failures < 3 else 12 * 3600),
                                              "forceRefresh": isinstance(exc, UsageHttpError) and exc.is_expired_token()})
@@ -132,11 +156,13 @@ class BankedResets:
                 console_log(f"Banked reset reads failed for {label!r} after three attempts.", level="warning")
             return
         with self.accounts.lock:
+            if self._eligible_identity(self.accounts._find(slot)) != identity:
+                return
             now = self.clock()
-            record = self.records[identity]
+            record = self.records.get(identity, {})
             attempts = {key: value for key, value in record.get("attempts", {}).items() if value["expires"] > now}
             self._save(identity, record | {"lastSuccess": now, "nextPoll": now + 24 * 3600, "failures": 0, "forceRefresh": False,
-                                         "credits": credits, "attempts": attempts})
+                                         "credits": credits, "fullResetCreditIds": full_ids, "attempts": attempts})
 
     def observe(self, identity, windows, checked_at):
         with self.accounts.lock:
@@ -233,23 +259,23 @@ class BankedResets:
         with self.accounts.lock:
             profiles = {}
             for profile in self._profiles():
-                identity = self._identity(profile)
-                if identity and self.enabled(identity) and not self.state.cloud.account_transition_targets(profile["id"]):
+                identity = self._eligible_identity(profile)
+                if identity:
                     profiles.setdefault(identity, (profile["id"], profile["label"]))
             now = self.clock()
-            candidates = [(identity, self._candidate(identity, now)) for identity in profiles]
-            due_polls = [identity for identity in profiles if self.records[identity].get("nextPoll", 0) <= now]
+            candidates = [(identity, self._candidate(identity, now)) for identity in profiles if self.enabled(identity)]
+            poll_times = {identity: self.records.get(identity, {}).get("nextPoll", 0) for identity in profiles}
         due_credits = [(candidate[1], identity, candidate[0]) for identity, (candidate, _) in candidates if candidate]
         if due_credits:
             expires, identity, credit = min(due_credits)
             self._redeem(identity, *profiles[identity], credit, expires)
             return 0
-        if due_polls:
-            identity = min(due_polls, key=lambda item: self.records[item].get("nextPoll", 0))
+        identity = min(poll_times, key=poll_times.get, default=None)
+        if identity is not None and poll_times[identity] <= now:
             self._poll(identity, *profiles[identity])
             return 0
         deadlines = [due for _, (_, due) in candidates if due is not None]
-        deadlines.extend(self.records[identity]["nextPoll"] for identity in profiles)
+        deadlines.extend(poll_times.values())
         return max(0, min(deadlines, default=now + 30) - self.clock())
 
     def run(self):

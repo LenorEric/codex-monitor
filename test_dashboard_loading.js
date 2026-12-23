@@ -112,7 +112,7 @@ test("cost dots keep at least 10px between centers within each account", () => {
 function harness(overrides = {}) {
     const elements = new Map(), noop = () => {};
     const element = id => {
-        if (!elements.has(id)) elements.set(id, { value: "", textContent: "", style: {}, dataset: {}, width: 800, height: 300,
+        if (!elements.has(id)) elements.set(id, { value: "", textContent: "", style: { setProperty(name, value) { this[name] = value; } }, dataset: {}, width: 800, height: 300,
             classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
             replaceChildren(...children) { this.children = children; this.textContent = children.map(child => child.textContent || "").join(" "); },
             append(...children) { this.textContent += children.map(child => typeof child === "string" ? child : child.textContent || "").join(""); }, appendChild(child) { (this.children ??= []).push(child); }, setAttribute: noop,
@@ -871,6 +871,72 @@ test('Gemini display smoothing shaves <=6% drops within 15m and preserves reset/
   JSON.parse(h.run('JSON.stringify(payload.quotaPoints.map(p=>p.fiveHour.continuous))')),
   [40, 41, 40.2]
  );
+});
+
+test("full reset markers use the current account, quota window and future expiries", () => {
+    const h = harness();
+    const now = 1_800_000_000;
+    h.context.now = now;
+    h.run(`Date.now=()=>now*1000;
+        const resetStatus={accounts:{activeAccountId:"slot-a",items:[{id:"slot-a",usageAccountId:"a"},{id:"slot-b",usageAccountId:"b"}]},
+            accountStatuses:{
+                "slot-a":{lastSample:{checkedAt:now,windows:{"5h":{usedPercent:10,resetAt:now+9000},"7d":{usedPercent:20,resetAt:now+86400}}}},
+                "slot-b":{lastSample:{checkedAt:now,windows:{"5h":{usedPercent:15,resetAt:now+9000}}}}
+            },fullResetExpiries:{a:[now,now+4500,now+9000],b:[now+9000]}};
+        applyCurrentStatus(resetStatus);`);
+    const get = id => h.elements.get(id);
+    assert.equal(get("time5hFullResetMarker").style["--reset-position"], "75%");
+    assert.equal(Number(get("time5hFullResetMarker").dataset.expiry), now + 4500);
+    assert.equal(get("time7dFullResetMarker").hidden, false);
+    h.run('selectedAccounts=new Set(["b"]);renderQuotaCards(currentStatus)');
+    assert.equal(get("time5hFullResetMarker").hidden, true);
+    assert.equal(get("time7dFullResetMarker").hidden, true);
+    h.run("selectedAccounts=new Set();renderQuotaCards(currentStatus);now+=4500;updateLastUpdateAge()");
+    assert.equal(get("time5hFullResetMarker").hidden, true);
+    assert.equal(get("time7dFullResetMarker").hidden, false);
+    assert.equal(Number(get("time7dFullResetMarker").dataset.expiry), now + 9000);
+});
+
+test("holding a full reset marker previews only its OpenAI time bar", () => {
+    const h = harness({innerWidth: 400});
+    const now = 1_800_000_000;
+    h.context.now = now;
+    h.run(`Date.now=()=>now*1000;setupFullResetMarkers();
+        const sample={checkedAt:now,windows:{"5h":{usedPercent:10,resetAt:now+9000},"7d":{usedPercent:20,resetAt:now+86400}}};
+        applyCurrentStatus({accounts:{activeAccountId:"a",items:[{id:"a"},{id:"b"}]},
+            accountStatuses:{a:{lastSample:sample},b:{lastSample:sample}},fullResetExpiries:{a:[now+4500],b:[now+4500]},
+            antigravity:{activeAccountId:"g",accounts:[{id:"g",checkedAt:now,windows:{"5h":{usedPercent:20,resetAt:now+3600}}}]}});
+    `);
+    const get = id => h.context.document.getElementById(id);
+    const marker = get("time5hFullResetMarker");
+    const gemini = get("time5hGeminiReset").textContent, weekly = get("time7dReset").textContent;
+    Object.assign(get("fullResetTip"), {offsetWidth: 160, offsetHeight: 60});
+    marker.getBoundingClientRect = () => ({left: 380, width: 24, top: 170, bottom: 194});
+    marker.setPointerCapture = id => assert.equal(id, 1);
+    marker.matches = () => false;
+    marker.onpointerenter();
+    assert.equal(get("fullResetTip").style.display, "block");
+    assert.equal(get("fullResetTip").style.left, "232px");
+    assert.equal(get("fullResetTipExpiry").textContent, `Expires ${new Date((now + 4500) * 1000).toLocaleString()}`);
+    const down = () => marker.onpointerdown({button: 0, pointerId: 1, preventDefault() {}});
+    down();
+    assert.equal(get("time5hValue").textContent, "66.7%");
+    assert.match(get("time5hReset").textContent, /^Preview reset: /);
+    assert.equal(get("usage5hValue").textContent, "10.0%");
+    assert.equal(get("time5hGeminiReset").textContent, gemini);
+    assert.equal(get("time7dReset").textContent, weekly);
+    marker.onpointercancel({pointerId: 1});
+    assert.equal(get("time5hValue").textContent, "50.0%");
+    assert.match(get("time5hReset").textContent, /^Reset: /);
+    marker.onpointerleave();
+    assert.equal(get("fullResetTip").style.display, "none");
+    marker.onkeydown({key: " ", preventDefault() {}});
+    assert.equal(get("time5hValue").textContent, "66.7%");
+    marker.onkeyup({key: " "});
+    assert.equal(get("time5hValue").textContent, "50.0%");
+    down();
+    h.run('selectedAccounts=new Set(["b"]);renderQuotaCards(currentStatus)');
+    assert.equal(get("time5hValue").textContent, "50.0%");
 });
 
 test('single selected OpenAI account updates reset-time cards while keeping active Gemini and header pills',()=>{
