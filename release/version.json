@@ -1,5 +1,5 @@
 {
-  "version": "1.7.14",
+  "version": "1.7.15",
   "files": {
     "codex_monitor_daemon.py": {
       "size": 3497,
@@ -22,8 +22,8 @@
       "sha256": "b2c71f47e794d423f541faa770d07bdeabe0fdb61a4ae5763fdfef9ebba64c81"
     },
     "monitor_antigravity.py": {
-      "size": 21509,
-      "sha256": "1495b5a933871a7deab09dc6f0d7c8ca62eb53ca67eb47bb4686fc7f102fb757"
+      "size": 21507,
+      "sha256": "4bc21d8cb21ff6a9353f9dcfa1352c6e732e41b65c210c13f6184a33e9686b1f"
     },
     "monitor_auto_update.py": {
       "size": 10476,
@@ -46,8 +46,8 @@
       "sha256": "554863b4cf6fa9f2248722d4fe54f43bd417dc642a3bb460e778b649a53b67b9"
     },
     "monitor_cloud.py": {
-      "size": 100046,
-      "sha256": "00fe42ccd58bbdaa339d9272778831ba0a8d0e5c69c0de7ce9cca68cacc5c4db"
+      "size": 99911,
+      "sha256": "892c258cdb1e6fad645977991ff28794112f6bde82ce0d424978ec9ab5043abc"
     },
     "monitor_cloud_contract.py": {
       "size": 2145,
@@ -110,8 +110,8 @@
       "sha256": "c25a609d9e662ff56389e824cd73e3705c76199c6d31d6b3907fdd47acf7a94f"
     },
     "monitor_packages.py": {
-      "size": 9293,
-      "sha256": "ea8b5458bb8a3a03530f12ae423e57d2fb3c12d5d065303be7baf76d4d00ed39"
+      "size": 14322,
+      "sha256": "2a71afb62eda54b7e21066eafdba5c022e5dff2fef3acbf5a99ae746e36fcdaf"
     },
     "monitor_quota.py": {
       "size": 5104,
@@ -171,7 +171,7 @@
     },
     "version.json": {
       "size": 88,
-      "sha256": "36b061ddf841ce6fceea01f17052916dc7c325feec9efca3e670f0cd2ccfa29f"
+      "sha256": "c611573e9149734b41fd29067cd0bac06e164f21429fb80ba398bff1eadb24c9"
     }
   }
 }

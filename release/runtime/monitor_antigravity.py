@@ -156,7 +156,7 @@ def wake_window(executable, expected_account, claim, stopping, ignore_conversati
         log = Path(directory) / "agy.log"
         with tempfile.TemporaryFile() as output, subprocess.Popen(
             [executable, "--log-file", str(log), "--input-format", "stream-json", "--output-format", "stream-json",
-             "--model", "gemini-4-hydrogen-low", "--settings", json.dumps(settings)], cwd=directory, env=cli_environment(),
+             "--model", "gemini-4-helium-low", "--settings", json.dumps(settings)], cwd=directory, env=cli_environment(),
             stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
         ) as proc:
             deadline = time.monotonic() + TIMEOUT

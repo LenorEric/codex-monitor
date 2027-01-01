@@ -4462,10 +4462,17 @@ class MonitorCodexUsageTests(unittest.TestCase):
             old_hash = passphrase_hash("old passphrase", "https://old.example.test", "old-user")
             new_hash = passphrase_hash("new passphrase", "https://new.example.test", "new-user")
             old_box = CryptoBox(old_hash, CryptoBox.descriptor(old_hash))
+            package = "a" * 64
+            data_path = f"usage/v5/data/machine/{package}.enc"
+            descriptor_path = f"usage/v5/packages/machine/{package}.enc"
+            catalog = json.dumps({"version": 1, "hasNext": False, "packages": [["machine", package]]}).encode()
             stored = {
                 "crypto.json": json.dumps(CryptoBox.descriptor(old_hash), separators=(",", ":")).encode(),
                 "skills/packages/package.enc": old_box.encrypt("skill-package:package", b"skill data"),
                 "accounts/account.enc": old_box.encrypt("account:account", b"account data"),
+                "usage/v5/catalog/0.json": catalog,
+                data_path: old_box.encrypt(f"usage-v5-data:machine:{package}", b"usage data"),
+                descriptor_path: old_box.encrypt(f"usage-v5-package:machine:{package}", b"usage descriptor"),
             }
 
             class Client:
@@ -4506,6 +4513,9 @@ class MonitorCodexUsageTests(unittest.TestCase):
             new_box = CryptoBox(new_hash, json.loads(stored["crypto.json"]))
             self.assertEqual(new_box.decrypt("skill-package:package", stored["skills/packages/package.enc"]), b"skill data")
             self.assertEqual(new_box.decrypt("account:account", stored["accounts/account.enc"]), b"account data")
+            self.assertEqual(new_box.decrypt(f"usage-v5-data:machine:{package}", stored[data_path]), b"usage data")
+            self.assertEqual(new_box.decrypt(f"usage-v5-package:machine:{package}", stored[descriptor_path]), b"usage descriptor")
+            self.assertEqual(stored["usage/v5/catalog/0.json"], catalog)
 
     def test_failed_passphrase_rotation_keeps_uploaded_payloads_without_rollback(self):
         with self.account_directory() as directory:
@@ -4524,6 +4534,8 @@ class MonitorCodexUsageTests(unittest.TestCase):
                     pass
 
                 def get(self, path):
+                    if path not in stored:
+                        raise CloudError("HTTP 404", 502, http_status=404)
                     return stored[path], f'"{hashlib.sha256(stored[path]).hexdigest()}"'
 
                 def put(self, path, data, etag=None):

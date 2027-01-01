@@ -81,7 +81,7 @@ class AntigravityTests(unittest.TestCase):
                 mock.patch("monitor_antigravity.next_refresh_prompt", return_value=prompt):
             self.assertTrue(wake_window("agy", self.account, lambda: True, threading.Event(), lambda _: None))
         args = launch.call_args.args[0]
-        self.assertEqual(args[args.index("--model") + 1], "gemini-4-hydrogen-low")
+        self.assertEqual(args[args.index("--model") + 1], "gemini-4-helium-low")
         self.assertEqual(json.loads(proc.stdin.write.call_args.args[0])["message"]["content"], prompt)
 
     def test_account_attribution_rename_and_unchanged_quota_transport(self):

@@ -1183,6 +1183,7 @@ class CloudManager:
             raise
 
     def _encrypted_inventory(self, client: WebDavClient) -> list[tuple[str, str]]:
+        from monitor_packages import PackageCatalog, listed_packages, package_path
         inventory = []
         for package_id in sorted(name[:-4] for name in self._optional_remote_list(client, "skills/packages") if name.endswith(".enc") and "/" not in name and "\\" not in name):
             inventory.append((f"skills/packages/{package_id}.enc", f"skill-package:{package_id}"))
@@ -1190,12 +1191,9 @@ class CloudManager:
             inventory.append(("skills/current.enc", "skills-pointer"))
         for key in sorted(name[:-4] for name in self._optional_remote_list(client, "accounts") if name.endswith(".enc") and "/" not in name and "\\" not in name):
             inventory.append((self._account_path(key), f"account:{key}"))
-        for machine in sorted(self._optional_remote_list(client, "usage/v5/packages")):
-            for name in sorted(self._optional_remote_list(client, f"usage/v5/packages/{machine}")):
-                if name.endswith(".enc") and "/" not in name and "\\" not in name:
-                    package = name[:-4]
-                    inventory.extend(((f"usage/v5/packages/{machine}/{name}", f"usage-v5-package:{machine}:{package}"),
-                        (f"usage/v5/data/{machine}/{name}", f"usage-v5-data:{machine}:{package}")))
+        for machine, package in sorted(PackageCatalog(client).entries | set(listed_packages(self, client))):
+            inventory.extend(((package_path(machine, package), f"usage-v5-package:{machine}:{package}"),
+                (f"usage/v5/data/{machine}/{package}.enc", f"usage-v5-data:{machine}:{package}")))
         return inventory
 
     def _rotate_remote_passphrase(self, webdav: dict, new_passphrase_hash: str, commit) -> dict:
